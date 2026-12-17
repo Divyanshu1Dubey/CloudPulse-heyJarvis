@@ -294,21 +294,21 @@ async function queryOptionalExternalLlm({ prompt, contextSummary }) {
     )
       .trim()
       .replace(/\/$/, '');
-    const model =
+    const isNvidiaEndpoint = isNvidiaKey || baseUrl.includes('nvidia.com');
+    const primaryModel =
       process.env.OPENAI_MODEL?.trim() ||
       process.env.LLM_MODEL?.trim() ||
-      (isNvidiaKey || baseUrl.includes('nvidia.com') ? 'qwen/qwen4-35b-a3b' : 'gpt-4o-mini');
+      (isNvidiaEndpoint ? 'nvidia/nemotron-3.5-bolt-e4b' : 'gpt-4o-mini');
+    const candidateModels = isNvidiaEndpoint
+      ? Array.from(new Set([primaryModel, 'nvidia/nemotron-3.5-bolt-e4b', 'qwen/qwen4-35b-a3b']))
+      : [primaryModel];
 
-    const resp = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${openAiKey}`,
-      },
-      body: JSON.stringify({
-        model,
+    for (let idx = 0; idx < candidateModels.length; idx += 1) {
+      const targetModel = candidateModels[idx];
+      const payload = {
+        model: targetModel,
         temperature: 0.2,
-        max_tokens: 1024,
+        max_tokens: 800,
         messages: [
           {
             role: 'system',
@@ -320,17 +320,33 @@ async function queryOptionalExternalLlm({ prompt, contextSummary }) {
             content: `Live AWS Telemetry Context:\n${JSON.stringify(contextSummary)}\n\nUser Question: ${prompt}`,
           },
         ],
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (resp.ok) {
-      const json = await resp.json();
-      const text = (
-        json?.choices?.[0]?.message?.content ||
-        json?.choices?.[0]?.message?.reasoning_content ||
-        ''
-      ).trim();
-      if (text) return { answer: text, source: `${status.provider}:${model}` };
+      };
+      if (isNvidiaEndpoint && targetModel.startsWith('qwen/')) {
+        payload.chat_template_kwargs = { enable_thinking: false };
+      }
+
+      try {
+        const resp = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openAiKey}`,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(isNvidiaEndpoint ? (idx === 0 ? 12_000 : 10_000) : 20_000),
+        });
+        if (resp.ok) {
+          const json = await resp.json();
+          const text = (
+            json?.choices?.[0]?.message?.content ||
+            json?.choices?.[0]?.message?.reasoning_content ||
+            ''
+          ).trim();
+          if (text) return { answer: text, source: `${status.provider}:${targetModel}` };
+        }
+      } catch {
+        // Try next candidate model or fall back cleanly to deterministic FinOps engine
+      }
     }
   }
 

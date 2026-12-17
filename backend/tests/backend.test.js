@@ -628,10 +628,10 @@ test('CloudPulseDatabase persists snapshots, dynamic workloads reconcile Cost Ex
   }
 });
 
-test('NVIDIA nvapi- key auto-configures Integrate endpoint and Qwen model in Learning Center', () => {
+test('NVIDIA nvapi- key auto-configures Integrate endpoint and Bolt model in Learning Center', () => {
   const cfg = detectLearningLlmConfig({ LLM_API_KEY: 'nvapi-test-1234567890' });
   assert.equal(cfg.enabled, true);
   assert.equal(cfg.provider, 'openai');
   assert.equal(cfg.baseUrl, 'https://integrate.api.nvidia.com/v1');
-  assert.equal(cfg.model, 'qwen/qwen4-35b-a3b');
+  assert.equal(cfg.model, 'nvidia/nemotron-3.5-bolt-e4b');
 });
