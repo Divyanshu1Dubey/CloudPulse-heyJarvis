@@ -204,20 +204,33 @@ function computeRecommendations(resources = [], costData = null) {
 }
 
 export function getLlmAdapterStatus() {
-  const enabled = process.env.LLM_ENABLED === 'true';
-  const provider = (process.env.LLM_PROVIDER || 'builtin').toLowerCase();
-  const hasOpenAi = Boolean(process.env.OPENAI_API_KEY);
+  const apiKey = process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || '';
+  const hasOpenAi = Boolean(apiKey && !String(apiKey).startsWith('sk-ant-') && !String(apiKey).startsWith('AIza'));
   const hasAnthropic = Boolean(process.env.ANTHROPIC_API_KEY);
   const hasBedrockModel = Boolean(process.env.BEDROCK_MODEL_ID);
 
+  const explicitEnabled = process.env.LLM_ENABLED === 'true';
+  const isNvidiaKey = String(apiKey).trim().startsWith('nvapi-');
+  const inferredProvider =
+    process.env.LLM_PROVIDER?.toLowerCase() ||
+    (hasOpenAi ? 'openai' : hasAnthropic ? 'anthropic' : hasBedrockModel ? 'bedrock' : 'builtin');
+
+  const enabled = explicitEnabled || Boolean(hasOpenAi || hasAnthropic || hasBedrockModel);
+  const provider =
+    isNvidiaKey || String(process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || '').includes('nvidia.com')
+      ? 'nvidia'
+      : inferredProvider;
+
   return {
     enabled,
-    provider,
+    provider: enabled ? provider : 'builtin',
     configured:
-      (provider === 'openai' && hasOpenAi) ||
-      (provider === 'anthropic' && hasAnthropic) ||
-      (provider === 'bedrock' && hasBedrockModel),
-    supportedProviders: ['bedrock', 'openai', 'anthropic', 'builtin'],
+      (inferredProvider === 'openai' && hasOpenAi) ||
+      (inferredProvider === 'anthropic' && hasAnthropic) ||
+      (inferredProvider === 'bedrock' && hasBedrockModel) ||
+      hasOpenAi ||
+      hasAnthropic,
+    supportedProviders: ['nvidia', 'openai', 'anthropic', 'bedrock', 'builtin'],
     mode: enabled ? `llm-${provider}` : 'predictive-statistical-engine',
   };
 }
@@ -266,35 +279,58 @@ async function queryOptionalExternalLlm({ prompt, contextSummary }) {
   const status = getLlmAdapterStatus();
   if (!status.enabled) return null;
 
-  if (status.provider === 'openai' && process.env.OPENAI_API_KEY) {
-    const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
-    const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+  const openAiKey = (process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || '').trim();
+  if (
+    (status.provider === 'openai' || status.provider === 'nvidia') &&
+    openAiKey &&
+    !openAiKey.startsWith('sk-ant-') &&
+    !openAiKey.startsWith('AIza')
+  ) {
+    const isNvidiaKey = openAiKey.startsWith('nvapi-');
+    const baseUrl = (
+      process.env.OPENAI_BASE_URL ||
+      process.env.LLM_BASE_URL ||
+      (isNvidiaKey ? 'https://integrate.api.nvidia.com/v1' : 'https://api.openai.com/v1')
+    )
+      .trim()
+      .replace(/\/$/, '');
+    const model =
+      process.env.OPENAI_MODEL?.trim() ||
+      process.env.LLM_MODEL?.trim() ||
+      (isNvidiaKey || baseUrl.includes('nvidia.com') ? 'qwen/qwen4-35b-a3b' : 'gpt-4o-mini');
+
+    const resp = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        Authorization: `Bearer ${openAiKey}`,
       },
       body: JSON.stringify({
         model,
         temperature: 0.2,
+        max_tokens: 1024,
         messages: [
           {
             role: 'system',
             content:
-              'You are CloudPulse FinOps AI. Answer concisely using ONLY the provided live AWS cost and resource telemetry.',
+              'You are CloudPulse FinOps AI. Answer clearly and concisely using ONLY the provided live AWS cost, budget, and resource telemetry. Cite exact dollar amounts and resource names.',
           },
           {
             role: 'user',
-            content: `AWS Context:\n${JSON.stringify(contextSummary)}\n\nUser Question: ${prompt}`,
+            content: `Live AWS Telemetry Context:\n${JSON.stringify(contextSummary)}\n\nUser Question: ${prompt}`,
           },
         ],
       }),
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(30_000),
     });
     if (resp.ok) {
       const json = await resp.json();
-      const text = json?.choices?.[0]?.message?.content;
-      if (text) return { answer: text, source: `openai:${model}` };
+      const text = (
+        json?.choices?.[0]?.message?.content ||
+        json?.choices?.[0]?.message?.reasoning_content ||
+        ''
+      ).trim();
+      if (text) return { answer: text, source: `${status.provider}:${model}` };
     }
   }
 
@@ -339,13 +375,16 @@ export async function answerFinOpsQuestion({ prompt, resources = [], costData = 
     mtdTotal: costData?.mtdTotal ?? 0,
     forecastedTotal: costData?.forecastedTotal ?? 0,
     remainingForecast: costData?.remainingForecast ?? 0,
+    budgetUsd: costData?.budgetUsd ?? null,
+    budgetName: costData?.budgetName ?? null,
+    budgetSource: costData?.budgetSource ?? null,
     dailyAverage: costData?.dailyAverage ?? 0,
     daysElapsed: costData?.daysElapsed ?? 0,
     daysInMonth: costData?.daysInMonth ?? 30,
     topServices: (costData?.serviceBreakdown || []).slice(0, 6),
     resourceCount: resources.length,
-    anomalies: insights.anomalies,
-    recommendations: insights.recommendations,
+    anomalies: (insights.anomalies || []).slice(0, 4),
+    recommendations: (insights.recommendations || []).slice(0, 5),
     savingsOpportunityUsd: insights.savingsOpportunityUsd,
   };
 

@@ -126,6 +126,7 @@ export async function createApp({
   const state = {
     demoMode: initialDemoMode,
     inventoryCache: new Map(),
+    inFlightInventory: new Map(),
     discoveredRegions: new Set(activeDefaultRegions),
   };
 
@@ -142,45 +143,56 @@ export async function createApp({
       return existing.value;
     }
 
-    const startedAt = Date.now();
-    const accountId = await resolveAccountId();
-    if (database && productClassifier && services.length === 0) {
-      await productClassifier.loadOverrides(accountId).catch(() => {});
+    if (!forceRefresh && state.inFlightInventory.has(key)) {
+      return state.inFlightInventory.get(key);
     }
 
-    const value = await pluginRegistry.listAllResources({
-      regions,
-      services,
-      demoMode: state.demoMode,
-      mockStore,
+    const job = (async () => {
+      const startedAt = Date.now();
+      const accountId = await resolveAccountId();
+      if (database && productClassifier && services.length === 0) {
+        await productClassifier.loadOverrides(accountId).catch(() => {});
+      }
+
+      const value = await pluginRegistry.listAllResources({
+        regions,
+        services,
+        demoMode: state.demoMode,
+        mockStore,
+      });
+      state.inventoryCache.set(key, { value, expiresAt: Date.now() + 90_000 });
+
+      if (database && services.length === 0) {
+        const syncedAt = new Date().toISOString();
+        await database
+          .saveResources({
+            accountId,
+            mode: state.demoMode ? 'demo' : 'live',
+            regions,
+            resources: value.resources || [],
+            syncedAt,
+          })
+          .catch(() => {});
+        await database
+          .recordSyncRun({
+            accountId,
+            mode: state.demoMode ? 'demo' : 'live',
+            regions,
+            resourceCount: (value.resources || []).length,
+            errors: value.errors || [],
+            durationMs: Date.now() - startedAt,
+            syncedAt,
+          })
+          .catch(() => {});
+      }
+
+      return value;
+    })().finally(() => {
+      state.inFlightInventory.delete(key);
     });
-    state.inventoryCache.set(key, { value, expiresAt: Date.now() + 45_000 });
 
-    if (database && services.length === 0) {
-      const syncedAt = new Date().toISOString();
-      await database
-        .saveResources({
-          accountId,
-          mode: state.demoMode ? 'demo' : 'live',
-          regions,
-          resources: value.resources || [],
-          syncedAt,
-        })
-        .catch(() => {});
-      await database
-        .recordSyncRun({
-          accountId,
-          mode: state.demoMode ? 'demo' : 'live',
-          regions,
-          resourceCount: (value.resources || []).length,
-          errors: value.errors || [],
-          durationMs: Date.now() - startedAt,
-          syncedAt,
-        })
-        .catch(() => {});
-    }
-
-    return value;
+    state.inFlightInventory.set(key, job);
+    return job;
   }
 
   app.get('/api/health', async (_req, res) => {
@@ -209,6 +221,86 @@ export async function createApp({
     }
     const stats = await database.getDbStats();
     res.json(stats);
+  });
+
+  /**
+   * Instant dashboard bootstrap endpoint: serves persisted DB/memory snapshot immediately when available
+   * so the UI paints in <50ms, letting the client trigger a background live sync cleanly.
+   */
+  app.get('/api/dashboard', async (req, res, next) => {
+    try {
+      const regions = parseCommaList(req.query.regions);
+      const effectiveRegions = regions.length > 0 ? regions : activeDefaultRegions;
+      const excludeCredits =
+        req.query.excludeCredits !== undefined
+          ? req.query.excludeCredits === 'true'
+          : process.env.COST_EXCLUDE_CREDITS !== 'false';
+      const refresh = req.query.refresh === 'true';
+
+      const credentials = await credentialDetector();
+      const accountId = state.demoMode ? 'demo' : credentials?.accountId || 'default';
+      const mode = state.demoMode ? 'demo' : 'live';
+
+      let rawResources = null;
+      let errors = [];
+      let fromDbCache = false;
+
+      if (!refresh && database) {
+        const dbRows = await database
+          .getResources({ accountId, mode, regions: effectiveRegions })
+          .catch(() => []);
+        if (dbRows.length > 0) {
+          rawResources = dbRows;
+          fromDbCache = true;
+        }
+      }
+
+      const [inventoryData, costs, latestSync, dbStats] = await Promise.all([
+        rawResources
+          ? Promise.resolve({ resources: rawResources, errors: [] })
+          : getCachedInventory({ regions: effectiveRegions, forceRefresh: refresh }),
+        costService
+          .getCosts({
+            demoMode: state.demoMode,
+            accountId,
+            forceRefresh: refresh,
+            excludeCredits,
+          })
+          .catch((err) => ({ error: err?.message || 'Unable to load AWS Cost Explorer', mtdTotal: 0, forecastedTotal: 0, dailySpend: [], serviceBreakdown: [] })),
+        database ? database.getLatestSyncRun({ accountId, mode }).catch(() => null) : Promise.resolve(null),
+        database ? database.getDbStats().catch(() => null) : Promise.resolve(null),
+      ]);
+
+      const finalResources = inventoryData.resources || [];
+      errors = inventoryData.errors || [];
+
+      const productSummary = productClassifier.summarizeByProduct({
+        resources: finalResources,
+        costData: costs,
+        demoMode: state.demoMode,
+      });
+      const insights = buildFinOpsInsights({ resources: finalResources, costData: costs });
+
+      res.json({
+        demoMode: state.demoMode,
+        credentials,
+        defaultRegions: activeDefaultRegions,
+        availableRegions: Array.from(
+          new Set([...activeDefaultRegions, ...state.discoveredRegions, ...DEFAULT_REGIONS])
+        ),
+        learningCenterLlm: learningService.getStatus(),
+        resources: finalResources,
+        errors,
+        productSummary,
+        costs,
+        insights,
+        db: dbStats,
+        fromDbCache,
+        syncedAt: latestSync?.syncedAt || finalResources[0]?.lastSyncedAt || new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.get('/api/regions/discover', async (_req, res, next) => {
@@ -312,7 +404,7 @@ export async function createApp({
       }
 
       const accountId = await resolveAccountId();
-      const [inventory, costs] = await Promise.all([
+      const [inventory, costs, credentials] = await Promise.all([
         getCachedInventory({ regions: effectiveRegions, forceRefresh: true }),
         costService
           .getCosts({
@@ -322,6 +414,7 @@ export async function createApp({
             excludeCredits,
           })
           .catch(() => null),
+        credentialDetector({ forceCheck: false }).catch(() => null),
       ]);
 
       const rawResources = inventory.resources || [];
@@ -351,6 +444,7 @@ export async function createApp({
         costs,
         insights,
         db,
+        credentials,
       });
     } catch (err) {
       next(err);
@@ -702,6 +796,9 @@ export async function createApp({
         'LLM_PROVIDER',
         'LLM_ENABLED',
         'LEARNING_CENTER_LLM_ENABLED',
+        'NVIDIA_API_KEY',
+        'NVIDIA_MODEL',
+        'NVIDIA_BASE_URL',
       ];
       for (const key of llmKeys) {
         if (parsed[key] !== undefined && parsed[key] !== '') {

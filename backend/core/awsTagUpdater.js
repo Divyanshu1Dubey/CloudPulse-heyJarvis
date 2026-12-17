@@ -6,6 +6,7 @@ import {
   PutBucketTaggingCommand,
 } from '@aws-sdk/client-s3';
 import { LambdaClient, TagResourceCommand } from '@aws-sdk/client-lambda';
+import { awsClientConfig } from './awsCredentials.js';
 
 /**
  * Attempts to persist `Product=<product>` onto the underlying AWS resource when in Live Mode.
@@ -16,7 +17,7 @@ export async function applyLiveAwsProductTag({ resource, product }) {
 
   try {
     if (resource.service === 'ec2' || resource.service === 'nat') {
-      const client = new EC2Client({ region });
+      const client = new EC2Client(awsClientConfig(region));
       await client.send(
         new CreateTagsCommand({
           Resources: [resource.id],
@@ -27,7 +28,7 @@ export async function applyLiveAwsProductTag({ resource, product }) {
     }
 
     if (resource.service === 'rds') {
-      const client = new RDSClient({ region });
+      const client = new RDSClient(awsClientConfig(region));
       let arn = resource.metadata?.arn;
       if (!arn) {
         const desc = await client.send(
@@ -46,7 +47,7 @@ export async function applyLiveAwsProductTag({ resource, product }) {
     }
 
     if (resource.service === 's3') {
-      const client = new S3Client({ region });
+      const client = new S3Client(awsClientConfig(region));
       let existingTags = [];
       try {
         const tagResp = await client.send(new GetBucketTaggingCommand({ Bucket: resource.id }));
@@ -66,7 +67,7 @@ export async function applyLiveAwsProductTag({ resource, product }) {
     }
 
     if (resource.service === 'lambda' && resource.metadata?.arn) {
-      const client = new LambdaClient({ region });
+      const client = new LambdaClient(awsClientConfig(region));
       await client.send(
         new TagResourceCommand({
           Resource: resource.metadata.arn,

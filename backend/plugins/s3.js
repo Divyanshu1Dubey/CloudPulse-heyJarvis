@@ -5,6 +5,7 @@ import {
   GetBucketTaggingCommand,
 } from '@aws-sdk/client-s3';
 import { normalizeTags } from '../core/pluginRegistry.js';
+import { awsClientConfig } from '../core/awsCredentials.js';
 
 function normalizeS3Location(locationConstraint) {
   if (!locationConstraint) return 'us-east-1';
@@ -38,27 +39,32 @@ export default {
       return mockStore.getServiceResources('s3', regions);
     }
 
-    const globalClient = new S3Client({ region: 'us-east-1' });
-    const regionalClients = new Map([['us-east-1', globalClient]]);
+    const queryRegion = regions.length === 1 ? regions[0] : 'us-east-1';
+    const globalClient = new S3Client(awsClientConfig(queryRegion));
+    const regionalClients = new Map([[queryRegion, globalClient]]);
     const getRegionalClient = (reg) => {
       if (!regionalClients.has(reg)) {
-        regionalClients.set(reg, new S3Client({ region: reg }));
+        regionalClients.set(reg, new S3Client(awsClientConfig(reg)));
       }
       return regionalClients.get(reg);
     };
 
-    const listResp = await globalClient.send(new ListBucketsCommand({}));
+    const listInput = regions.length === 1 ? { BucketRegion: regions[0] } : {};
+    const listResp = await globalClient.send(new ListBucketsCommand(listInput));
     const buckets = listResp.Buckets || [];
 
     const mapped = await mapWithConcurrency(buckets, 16, async (bucket) => {
-      let bucketRegion = 'us-east-1';
-      try {
-        const locResp = await globalClient.send(
-          new GetBucketLocationCommand({ Bucket: bucket.Name })
-        );
-        bucketRegion = normalizeS3Location(locResp.LocationConstraint);
-      } catch {
-        // Fallback to us-east-1 if GetBucketLocation is restricted
+      let bucketRegion = bucket.BucketRegion || null;
+      if (!bucketRegion) {
+        bucketRegion = 'us-east-1';
+        try {
+          const locResp = await globalClient.send(
+            new GetBucketLocationCommand({ Bucket: bucket.Name })
+          );
+          bucketRegion = normalizeS3Location(locResp.LocationConstraint);
+        } catch {
+          // Fallback to us-east-1 if GetBucketLocation is restricted
+        }
       }
 
       if (regions.length > 0 && !regions.includes(bucketRegion)) {
@@ -89,7 +95,7 @@ export default {
         actions: [],
         metadata: {
           storageClass: 'STANDARD',
-          arn: `arn:aws:s3:::${bucket.Name}`,
+          arn: bucket.BucketArn || `arn:aws:s3:::${bucket.Name}`,
         },
       };
     });

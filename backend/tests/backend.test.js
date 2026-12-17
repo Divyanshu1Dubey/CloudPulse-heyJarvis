@@ -115,6 +115,26 @@ test('CostService enforces 1-hour TTL cache, credit filter, and negative-credit 
 });
 
 test('API endpoints support resource discovery, EC2 SSE transitions, mode guard, and CSV/JSON export', async () => {
+  const savedLlmEnv = {};
+  const llmKeys = [
+    'LLM_ENABLED',
+    'LLM_PROVIDER',
+    'LLM_API_KEY',
+    'LLM_BASE_URL',
+    'LLM_MODEL',
+    'OPENAI_API_KEY',
+    'OPENAI_BASE_URL',
+    'OPENAI_MODEL',
+    'ANTHROPIC_API_KEY',
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'BEDROCK_MODEL_ID',
+  ];
+  for (const k of llmKeys) {
+    savedLlmEnv[k] = process.env[k];
+    delete process.env[k];
+  }
+
   const mockStore = new DemoMockStore();
   const sseEmitter = new SseEmitter({ heartbeatMs: 60_000 });
   const registry = new PluginRegistry();
@@ -229,6 +249,10 @@ test('API endpoints support resource discovery, EC2 SSE transitions, mode guard,
     sseEmitter.stopHeartbeat();
     server.close();
     await fs.unlink(tmpFile).catch(() => {});
+    for (const [k, v] of Object.entries(savedLlmEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 
@@ -591,9 +615,23 @@ test('CloudPulseDatabase persists snapshots, dynamic workloads reconcile Cost Ex
     const metricsJson = await metricsRes.json();
     assert.equal(metricsJson.supported, true);
     assert.ok(metricsJson.metrics.length >= 1);
+
+    const dashRes = await fetch(`${srv.baseUrl}/api/dashboard`);
+    assert.equal(dashRes.status, 200);
+    const dashJson = await dashRes.json();
+    assert.equal(dashJson.fromDbCache, true);
+    assert.ok(dashJson.resources.length >= 1);
   } finally {
     sse.stopHeartbeat();
     srv.server.close();
     await db.close();
   }
+});
+
+test('NVIDIA nvapi- key auto-configures Integrate endpoint and Qwen model in Learning Center', () => {
+  const cfg = detectLearningLlmConfig({ LLM_API_KEY: 'nvapi-test-1234567890' });
+  assert.equal(cfg.enabled, true);
+  assert.equal(cfg.provider, 'openai');
+  assert.equal(cfg.baseUrl, 'https://integrate.api.nvidia.com/v1');
+  assert.equal(cfg.model, 'qwen/qwen4-35b-a3b');
 });

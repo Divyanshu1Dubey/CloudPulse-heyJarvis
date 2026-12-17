@@ -1,4 +1,5 @@
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch';
+import { awsClientConfig } from './awsCredentials.js';
 
 const METRICS_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -267,7 +268,7 @@ function summarizeDatapoints(datapoints = [], stat = 'Average') {
 export class TelemetryService {
   constructor({ database = null, cwClientFactory = null } = {}) {
     this.database = database;
-    this.cwClientFactory = cwClientFactory || ((region) => new CloudWatchClient({ region }));
+    this.cwClientFactory = cwClientFactory || ((region) => new CloudWatchClient(awsClientConfig(region)));
   }
 
   async getResourceMetrics({

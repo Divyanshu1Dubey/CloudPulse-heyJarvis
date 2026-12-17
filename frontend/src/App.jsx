@@ -12,12 +12,10 @@ import {
 import {
   discoverActiveRegions,
   fetchCosts,
-  fetchDbStatus,
-  fetchHealth,
+  fetchDashboard,
   fetchInsights,
   fetchProducts,
   fetchRecentEvents,
-  fetchResources,
   reassignResourceProduct,
   setAppMode,
   syncAll,
@@ -99,6 +97,8 @@ export default function App() {
 
   const [bootstrapping, setBootstrapping] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [backgroundSyncing, setBackgroundSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [refreshingCosts, setRefreshingCosts] = useState(false);
   const [modeSwitching, setModeSwitching] = useState(false);
   const [discoveringRegions, setDiscoveringRegions] = useState(false);
@@ -145,45 +145,36 @@ export default function App() {
       const targetRegions =
         regions && regions.length > 0 ? regions : selectedRegions;
 
-      const [resResult, prodResult, costResult, insResult, evtResult, dbResult] =
-        await Promise.allSettled([
-          fetchResources({ regions: targetRegions }),
-          fetchProducts({
-            regions: targetRegions,
-            excludeCredits: excludeCreds,
-            forceRefresh,
-          }),
-          fetchCosts({ forceRefresh, excludeCredits: excludeCreds }),
-          fetchInsights({
-            regions: targetRegions,
-            excludeCredits: excludeCreds,
-            forceRefresh,
-          }),
-          fetchRecentEvents(),
-          fetchDbStatus(),
-        ]);
+      const [dashResult, evtResult] = await Promise.allSettled([
+        fetchDashboard({
+          regions: targetRegions,
+          excludeCredits: excludeCreds,
+          refresh: forceRefresh,
+        }),
+        fetchRecentEvents(),
+      ]);
 
-      if (resResult.status === 'fulfilled') {
-        const list = resResult.value?.resources || [];
-        setResources(list);
-        setInspectedResource((curr) =>
-          curr ? list.find((item) => item.id === curr.id) || curr : null
-        );
+      if (dashResult.status === 'fulfilled') {
+        const dash = dashResult.value;
+        setDemoMode(Boolean(dash.demoMode));
+        setCredentials(dash.credentials || null);
+        if (dash.learningCenterLlm) setLearningStatus(dash.learningCenterLlm);
+        if (dash.db) setDbStatus(dash.db);
+        if (dash.availableRegions?.length) setAvailableRegions(dash.availableRegions);
+        if (Array.isArray(dash.resources)) {
+          setResources(dash.resources);
+          setInspectedResource((curr) =>
+            curr ? dash.resources.find((item) => item.id === curr.id) || curr : null
+          );
+        }
+        if (dash.productSummary) setProductSummary(dash.productSummary);
+        if (dash.costs) setCosts(dash.costs);
+        if (dash.insights) setInsights(dash.insights);
+        if (dash.syncedAt) setLastSyncedAt(dash.syncedAt);
       }
-      if (prodResult.status === 'fulfilled') {
-        setProductSummary(prodResult.value);
-      }
-      if (costResult.status === 'fulfilled') {
-        setCosts(costResult.value);
-      }
-      if (insResult.status === 'fulfilled') {
-        setInsights(insResult.value);
-      }
+
       if (evtResult.status === 'fulfilled' && Array.isArray(evtResult.value?.events)) {
         setEvents(evtResult.value.events);
-      }
-      if (dbResult.status === 'fulfilled') {
-        setDbStatus(dbResult.value);
       }
     },
     [excludeCredits, selectedRegions]
@@ -192,38 +183,69 @@ export default function App() {
   const bootstrap = useCallback(async () => {
     setBootstrapping(true);
     try {
-      const health = await fetchHealth();
-      setDemoMode(Boolean(health.demoMode));
-      setCredentials(health.credentials || null);
-      if (health.learningCenterLlm) setLearningStatus(health.learningCenterLlm);
-      if (health.database) setDbStatus(health.database);
+      const dash = await fetchDashboard({ excludeCredits: true, refresh: false });
+      setDemoMode(Boolean(dash.demoMode));
+      setCredentials(dash.credentials || null);
+      if (dash.learningCenterLlm) setLearningStatus(dash.learningCenterLlm);
+      if (dash.db) setDbStatus(dash.db);
 
       const avail =
-        health.availableRegions?.length > 0
-          ? health.availableRegions
+        dash.availableRegions?.length > 0
+          ? dash.availableRegions
           : availableRegions;
       setAvailableRegions(avail);
 
       const initialRegions =
-        health.defaultRegions?.length > 0
-          ? health.defaultRegions
+        dash.defaultRegions?.length > 0
+          ? dash.defaultRegions
           : [avail[0] || 'us-east-2'];
       setSelectedRegions(initialRegions);
 
-      if (!health.demoMode && health.credentials && !health.credentials.detected) {
+      if (Array.isArray(dash.resources)) setResources(dash.resources);
+      if (dash.productSummary) setProductSummary(dash.productSummary);
+      if (dash.costs) setCosts(dash.costs);
+      if (dash.insights) setInsights(dash.insights);
+      if (dash.syncedAt) setLastSyncedAt(dash.syncedAt);
+
+      fetchRecentEvents()
+        .then((evtRes) => {
+          if (Array.isArray(evtRes?.events)) setEvents(evtRes.events);
+        })
+        .catch(() => {});
+
+      if (!dash.demoMode && dash.credentials && !dash.credentials.detected) {
         setBanner({
           tone: 'amber',
-          ssoExpired: isSsoErrorMessage(health.credentials.error),
-          profile: extractSsoProfile(health.credentials),
+          ssoExpired: isSsoErrorMessage(dash.credentials.error),
+          profile: extractSsoProfile(dash.credentials),
           message:
-            health.credentials.error ||
+            dash.credentials.error ||
             'AWS credentials could not be validated. Run aws sso login or switch to Demo Mode.',
         });
       } else {
         setBanner(null);
       }
 
-      await refreshDataBundle({ regions: initialRegions });
+      // When initial load served cached DB state in Live AWS mode, quietly refresh live AWS telemetry in the background
+      if (dash.fromDbCache && !dash.demoMode && dash.credentials?.detected) {
+        setBackgroundSyncing(true);
+        syncAll({
+          regions: initialRegions,
+          excludeCredits: true,
+          discoverRegions: false,
+        })
+          .then((live) => {
+            if (Array.isArray(live.resources)) setResources(live.resources);
+            if (live.productSummary) setProductSummary(live.productSummary);
+            if (live.costs) setCosts(live.costs);
+            if (live.insights) setInsights(live.insights);
+            if (live.db) setDbStatus(live.db);
+            if (live.credentials) setCredentials(live.credentials);
+            if (live.syncedAt) setLastSyncedAt(live.syncedAt);
+          })
+          .catch(() => {})
+          .finally(() => setBackgroundSyncing(false));
+      }
     } catch (err) {
       setBanner({
         tone: 'rose',
@@ -314,9 +336,8 @@ export default function App() {
       if (result.costs) setCosts(result.costs);
       if (result.insights) setInsights(result.insights);
       if (result.db) setDbStatus(result.db);
-
-      const health = await fetchHealth().catch(() => null);
-      if (health?.credentials) setCredentials(health.credentials);
+      if (result.credentials) setCredentials(result.credentials);
+      if (result.syncedAt) setLastSyncedAt(result.syncedAt);
       setBanner(null);
 
       pushToast(
@@ -595,7 +616,7 @@ export default function App() {
       />
 
       {/* Main Content Shell */}
-      <div className="min-h-screen xl:pl-[280px]">
+      <div className="min-h-screen xl:pl-[268px]">
         <div className="mx-auto max-w-[1600px] px-4 py-4 sm:px-6">
           <HeaderBar
             onOpenSidebar={() => setSidebarOpen(true)}
@@ -614,6 +635,7 @@ export default function App() {
             onChangeAccountFilter={setAccountFilter}
             availableEnvs={availableEnvs}
             refreshing={refreshing}
+            backgroundSyncing={backgroundSyncing}
             onRefresh={handleFullSync}
             exporting={exporting}
             onExport={handleExport}
@@ -705,6 +727,8 @@ export default function App() {
                   selectedRegions={selectedRegions}
                   refreshingCosts={refreshingCosts}
                   onForceRefreshCosts={handleForceRefreshCosts}
+                  lastSyncedAt={lastSyncedAt}
+                  backgroundSyncing={backgroundSyncing}
                 />
 
                 <ProductPortfolioCards
@@ -774,6 +798,8 @@ export default function App() {
                   selectedRegions={selectedRegions}
                   refreshingCosts={refreshingCosts}
                   onForceRefreshCosts={handleForceRefreshCosts}
+                  lastSyncedAt={lastSyncedAt}
+                  backgroundSyncing={backgroundSyncing}
                 />
 
                 <ProductPortfolioCards
@@ -817,6 +843,8 @@ export default function App() {
                   selectedRegions={selectedRegions}
                   refreshingCosts={refreshingCosts}
                   onForceRefreshCosts={handleForceRefreshCosts}
+                  lastSyncedAt={lastSyncedAt}
+                  backgroundSyncing={backgroundSyncing}
                 />
 
                 <CostCharts

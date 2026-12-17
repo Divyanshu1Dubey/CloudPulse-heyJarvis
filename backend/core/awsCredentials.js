@@ -5,6 +5,10 @@ let cachedIdentity = null;
 let cachedAt = 0;
 const CREDENTIAL_PROBE_TTL_MS = 30_000;
 
+let cachedCredentials = null;
+let cachedCredsExpiresAt = 0;
+let inFlightCredentials = null;
+
 /**
  * Infers the most likely credential source from standard AWS environment hints
  * without ever reading or exposing secret key material.
@@ -42,6 +46,56 @@ function withTimeout(promise, timeoutMs, message) {
 }
 
 /**
+ * Process-wide memoized AWS credential resolver so dozens of parallel AWS SDK clients
+ * share a single SSO / STS resolution instead of hammering ~/.aws/sso & OIDC per client.
+ */
+export async function resolveSharedAwsCredentials({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedCredentials && now < cachedCredsExpiresAt - 120_000) {
+    return cachedCredentials;
+  }
+
+  if (inFlightCredentials && !forceRefresh) {
+    return inFlightCredentials;
+  }
+
+  inFlightCredentials = (async () => {
+    const provider = defaultProvider({ timeout: 1000, maxRetries: 0 });
+    const creds = await withTimeout(
+      provider(),
+      12_000,
+      'Credential provider timed out.'
+    );
+    if (!creds?.accessKeyId) {
+      throw new Error('No AWS credentials resolved from default provider chain.');
+    }
+
+    const expMs = creds.expiration
+      ? new Date(creds.expiration).getTime()
+      : Date.now() + 15 * 60_000;
+    cachedCredentials = creds;
+    cachedCredsExpiresAt = Number.isFinite(expMs) ? expMs : Date.now() + 15 * 60_000;
+    return cachedCredentials;
+  })().finally(() => {
+    inFlightCredentials = null;
+  });
+
+  return inFlightCredentials;
+}
+
+export function getSharedAwsCredentialProvider() {
+  return () => resolveSharedAwsCredentials();
+}
+
+export function awsClientConfig(region, extra = {}) {
+  return {
+    region,
+    credentials: getSharedAwsCredentialProvider(),
+    ...extra,
+  };
+}
+
+/**
  * Probes the standard AWS SDK v3 default credential provider chain and validates
  * identity via STS GetCallerIdentity. Never uses or returns raw secret keys.
  */
@@ -55,17 +109,9 @@ export async function detectAwsCredentials({
   }
 
   try {
-    const provider = defaultProvider({ timeout: 500, maxRetries: 0 });
-    const creds = await withTimeout(
-      provider(),
-      12_000,
-      'Credential provider timed out.'
-    );
-    if (!creds?.accessKeyId) {
-      throw new Error('No AWS credentials resolved from default provider chain.');
-    }
+    await resolveSharedAwsCredentials({ forceRefresh: forceCheck });
 
-    const sts = new STSClient({ region, maxAttempts: 1 });
+    const sts = new STSClient(awsClientConfig(region, { maxAttempts: 1 }));
     const identity = await sts.send(new GetCallerIdentityCommand({}), {
       abortSignal: AbortSignal.timeout(8_000),
     });
@@ -97,4 +143,7 @@ export async function detectAwsCredentials({
 export function clearCredentialCache() {
   cachedIdentity = null;
   cachedAt = 0;
+  cachedCredentials = null;
+  cachedCredsExpiresAt = 0;
+  inFlightCredentials = null;
 }

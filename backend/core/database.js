@@ -352,6 +352,44 @@ export class CloudPulseDatabase {
     }
   }
 
+  async getResources({ accountId = 'default', mode = 'demo', regions = [] } = {}) {
+    await this.init();
+    const regionFilter = (regions || []).filter(Boolean);
+    let rows;
+    if (regionFilter.length > 0) {
+      const placeholders = regionFilter.map(() => '?').join(', ');
+      rows = await this.#all(
+        `SELECT * FROM resources WHERE account_id = ? AND mode = ? AND region IN (${placeholders}) ORDER BY estimated_monthly_usd DESC, name ASC`,
+        [accountId, mode, ...regionFilter]
+      );
+    } else {
+      rows = await this.#all(
+        `SELECT * FROM resources WHERE account_id = ? AND mode = ? ORDER BY estimated_monthly_usd DESC, name ASC`,
+        [accountId, mode]
+      );
+    }
+
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      service: row.service,
+      serviceName: row.service_name,
+      type: row.type,
+      region: row.region,
+      status: row.status,
+      launchTime: row.launch_time || null,
+      tags: safeJsonParse(row.tags_json, {}),
+      actions: row.service === 'ec2' ? ['start', 'stop', 'reboot'] : [],
+      metadata: safeJsonParse(row.metadata_json, {}),
+      untagged: Boolean(row.untagged),
+      estimatedHourlyUsd: Number(row.estimated_hourly_usd || 0),
+      estimatedMonthlyUsd: Number(row.estimated_monthly_usd || 0),
+      product: row.workload || 'Extras',
+      classificationSource: row.classification_source || 'db-cache',
+      lastSyncedAt: row.last_synced_at || null,
+    }));
+  }
+
   async getCostSnapshot(cacheKey) {
     const row = await this.#get(`SELECT * FROM cost_snapshots WHERE cache_key = ?`, [cacheKey]);
     if (!row) return null;

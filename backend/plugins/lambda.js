@@ -1,7 +1,8 @@
 import { LambdaClient, ListFunctionsCommand, ListTagsCommand } from '@aws-sdk/client-lambda';
+import { awsClientConfig } from '../core/awsCredentials.js';
 
 async function listRegionFunctions(region) {
-  const client = new LambdaClient({ region });
+  const client = new LambdaClient(awsClientConfig(region));
   const rawFunctions = [];
   let marker;
 

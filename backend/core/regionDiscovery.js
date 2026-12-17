@@ -1,6 +1,7 @@
 import { EC2Client, DescribeRegionsCommand, DescribeInstancesCommand } from '@aws-sdk/client-ec2';
 import { ResourceGroupsTaggingAPIClient, GetResourcesCommand } from '@aws-sdk/client-resource-groups-tagging-api';
 import { S3Client, ListBucketsCommand, GetBucketLocationCommand } from '@aws-sdk/client-s3';
+import { awsClientConfig } from './awsCredentials.js';
 
 const CANDIDATE_FALLBACK_REGIONS = [
   'us-east-1',
@@ -34,7 +35,7 @@ export async function discoverActiveRegions({
   let regionsToProbe = [...CANDIDATE_FALLBACK_REGIONS];
 
   try {
-    const ec2 = new EC2Client({ region: primaryRegion });
+    const ec2 = new EC2Client(awsClientConfig(primaryRegion));
     const regResp = await ec2.send(new DescribeRegionsCommand({ AllRegions: false }), {
       abortSignal: AbortSignal.timeout(5000),
     });
@@ -50,7 +51,7 @@ export async function discoverActiveRegions({
   await Promise.allSettled(
     regionsToProbe.map(async (region) => {
       try {
-        const ec2 = new EC2Client({ region });
+        const ec2 = new EC2Client(awsClientConfig(region));
         const inst = await ec2.send(new DescribeInstancesCommand({ MaxResults: 5 }), {
           abortSignal: AbortSignal.timeout(3500),
         });
@@ -66,7 +67,7 @@ export async function discoverActiveRegions({
       }
 
       try {
-        const tagApi = new ResourceGroupsTaggingAPIClient({ region });
+        const tagApi = new ResourceGroupsTaggingAPIClient(awsClientConfig(region));
         const tagged = await tagApi.send(new GetResourcesCommand({ ResourcesPerPage: 5 }), {
           abortSignal: AbortSignal.timeout(3500),
         });
@@ -86,7 +87,7 @@ export async function discoverActiveRegions({
 
   // Also check S3 bucket locations globally
   try {
-    const s3 = new S3Client({ region: 'us-east-1' });
+    const s3 = new S3Client(awsClientConfig('us-east-1'));
     const buckets = (await s3.send(new ListBucketsCommand({}), {
       abortSignal: AbortSignal.timeout(4000),
     })).Buckets || [];

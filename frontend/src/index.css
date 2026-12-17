@@ -49,15 +49,15 @@
 
 @layer components {
   .hz-card {
-    @apply rounded-[20px] bg-white text-navy-700 shadow-horizon border border-slate-100/90 dark:border-white/5 dark:bg-navy-800 dark:text-white dark:shadow-none;
+    @apply rounded-[20px] bg-white text-navy-700 shadow-horizon border border-slate-200/70 dark:border-white/10 dark:bg-navy-800 dark:text-white dark:shadow-[0_14px_36px_rgba(2,6,23,0.35)];
   }
 
   .hz-subcard {
-    @apply rounded-2xl bg-lightPrimary text-navy-700 border border-slate-200/70 dark:border-white/10 dark:bg-navy-900/75 dark:text-white;
+    @apply rounded-2xl bg-lightPrimary/85 text-navy-700 border border-slate-200/75 dark:border-white/10 dark:bg-navy-900/80 dark:text-white;
   }
 
   .hz-control {
-    @apply rounded-xl bg-lightPrimary text-navy-700 border border-slate-200/80 transition hover:border-brand-400/50 dark:border-white/10 dark:bg-navy-700/80 dark:text-white dark:hover:border-brand-400/60;
+    @apply rounded-xl bg-lightPrimary text-navy-700 border border-slate-200/85 transition hover:border-brand-400/60 focus:border-brand-500 focus:outline-none dark:border-white/10 dark:bg-navy-700/80 dark:text-white dark:hover:border-brand-400/60;
   }
 
   .cp-card {

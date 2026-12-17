@@ -69,6 +69,7 @@ import {
   ListTagsForResourceCommand as ListEcrTagsCommand,
 } from '@aws-sdk/client-ecr';
 import { normalizeTags } from '../core/pluginRegistry.js';
+import { awsClientConfig } from '../core/awsCredentials.js';
 
 function chunk(arr, size) {
   const out = [];
@@ -108,7 +109,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 1. ECS Clusters + Services + Task Definitions
       const discoverEcs = async () => {
         try {
-          const ecs = new ECSClient({ region });
+          const ecs = new ECSClient(awsClientConfig(region));
           const clustersResp = await ecs.send(new ListClustersCommand({}));
           const taskDefCache = new Map();
 
@@ -210,7 +211,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 2. Application & Network Load Balancers (elbv2)
       const discoverElb = async () => {
         try {
-          const elb = new ElasticLoadBalancingV2Client({ region });
+          const elb = new ElasticLoadBalancingV2Client(awsClientConfig(region));
           const lbResp = await elb.send(new DescribeLoadBalancersCommand({}));
           const lbs = lbResp.LoadBalancers || [];
           const tagsByArn = new Map();
@@ -258,7 +259,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
 
       // 3. NAT Gateways + EBS Volumes + Elastic IPs (EC2)
       const discoverEc2NetAndStorage = async () => {
-        const ec2 = new EC2Client({ region });
+        const ec2 = new EC2Client(awsClientConfig(region));
         try {
           const natResp = await ec2.send(new DescribeNatGatewaysCommand({}));
           for (const ngw of natResp.NatGateways || []) {
@@ -351,7 +352,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 4. ElastiCache Clusters (Redis / Valkey)
       const discoverElastiCache = async () => {
         try {
-          const ec = new ElastiCacheClient({ region });
+          const ec = new ElastiCacheClient(awsClientConfig(region));
           const resp = await ec.send(new DescribeCacheClustersCommand({}));
           const accountId =
             resp.CacheClusters?.[0]?.ARN?.split(':')[4] || '';
@@ -409,7 +410,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 5. DynamoDB Tables
       const discoverDynamoDb = async () => {
         try {
-          const ddb = new DynamoDBClient({ region });
+          const ddb = new DynamoDBClient(awsClientConfig(region));
           const ls = await ddb.send(new ListTablesCommand({}));
           for (const tableName of ls.TableNames || []) {
             try {
@@ -454,7 +455,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 6. SageMaker Domains, Apps, Endpoints, EndpointConfigs, Models, Notebooks
       const discoverSageMaker = async () => {
         try {
-          const sm = new SageMakerClient({ region });
+          const sm = new SageMakerClient(awsClientConfig(region));
           const safeListTags = async (arn) => {
             if (!arn) return {};
             try {
@@ -624,7 +625,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 7. Secrets Manager ($0.40/secret/mo)
       const discoverSecretsManager = async () => {
         try {
-          const sm = new SecretsManagerClient({ region });
+          const sm = new SecretsManagerClient(awsClientConfig(region));
           let nextToken;
           do {
             const resp = await sm.send(new ListSecretsCommand({ NextToken: nextToken }));
@@ -659,7 +660,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 8. Customer-Managed KMS Keys ($1.00/key/mo)
       const discoverKmsKeys = async () => {
         try {
-          const kms = new KMSClient({ region });
+          const kms = new KMSClient(awsClientConfig(region));
           const aliasesByKeyId = new Map();
           try {
             const al = await kms.send(new ListAliasesCommand({}));
@@ -729,7 +730,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 9. Regional WAFv2 WebACLs ($5.00/mo + $1.00/rule)
       const discoverWaf = async () => {
         try {
-          const waf = new WAFV2Client({ region });
+          const waf = new WAFV2Client(awsClientConfig(region));
           const resp = await waf.send(new ListWebACLsCommand({ Scope: 'REGIONAL' }));
           for (const acl of resp.WebACLs || []) {
             let ruleCount = 0;
@@ -776,7 +777,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 10. CloudTrail Trails (in their HomeRegion)
       const discoverCloudTrail = async () => {
         try {
-          const ct = new CloudTrailClient({ region });
+          const ct = new CloudTrailClient(awsClientConfig(region));
           const resp = await ct.send(new DescribeTrailsCommand({ includeShadowTrails: false }));
           const trails = resp.trailList || [];
           let tagsByArn = new Map();
@@ -829,7 +830,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 11. ECR Repositories
       const discoverEcr = async () => {
         try {
-          const ecr = new ECRClient({ region });
+          const ecr = new ECRClient(awsClientConfig(region));
           const resp = await ecr.send(new DescribeRepositoriesCommand({}));
           for (const repo of resp.repositories || []) {
             let tags = {};
@@ -867,7 +868,7 @@ export async function listSupplementalInfraResources({ regions = [], demoMode = 
       // 12. Bedrock AgentCore & CodePipelines via Resource Groups Tagging API
       const discoverTaggedWorkloads = async () => {
         try {
-          const tagApi = new ResourceGroupsTaggingAPIClient({ region });
+          const tagApi = new ResourceGroupsTaggingAPIClient(awsClientConfig(region));
           const resp = await tagApi.send(
             new GetResourcesCommand({
               ResourceTypeFilters: ['bedrock-agentcore', 'codepipeline'],

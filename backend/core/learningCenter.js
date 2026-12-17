@@ -346,6 +346,23 @@ function inferProviderFromGenericKey(key, env = {}) {
   return 'openai';
 }
 
+function resolveOpenAiEndpointAndModel(key, env = {}) {
+  const isNvidiaKey = String(key || '').trim().startsWith('nvapi-');
+  const baseUrl = (
+    env.OPENAI_BASE_URL ||
+    env.LLM_BASE_URL ||
+    (isNvidiaKey ? 'https://integrate.api.nvidia.com/v1' : 'https://api.openai.com/v1')
+  )
+    .trim()
+    .replace(/\/$/, '');
+  const isNvidiaBase = baseUrl.includes('integrate.api.nvidia.com');
+  const model =
+    env.OPENAI_MODEL?.trim() ||
+    env.LLM_MODEL?.trim() ||
+    (isNvidiaKey || isNvidiaBase ? 'qwen/qwen4-35b-a3b' : 'gpt-4o-mini');
+  return { baseUrl, model };
+}
+
 export function detectLearningLlmConfig(env = process.env) {
   const supportedKeyVars = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'LLM_API_KEY'];
 
@@ -365,11 +382,12 @@ export function detectLearningLlmConfig(env = process.env) {
 
   const candidates = {};
   if (isRealApiKey(env.OPENAI_API_KEY)) {
+    const resolved = resolveOpenAiEndpointAndModel(env.OPENAI_API_KEY, env);
     candidates.openai = {
       provider: 'openai',
       apiKey: env.OPENAI_API_KEY.trim(),
-      model: env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
-      baseUrl: (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').trim().replace(/\/$/, ''),
+      model: resolved.model,
+      baseUrl: resolved.baseUrl,
       keySource: 'OPENAI_API_KEY',
     };
   }
@@ -397,19 +415,17 @@ export function detectLearningLlmConfig(env = process.env) {
   if (isRealApiKey(env.LLM_API_KEY)) {
     const inferred = inferProviderFromGenericKey(env.LLM_API_KEY.trim(), env);
     if (!candidates[inferred]) {
+      const openAiResolved = resolveOpenAiEndpointAndModel(env.LLM_API_KEY.trim(), env);
       candidates[inferred] = {
         provider: inferred,
         apiKey: env.LLM_API_KEY.trim(),
         model:
-          env.LLM_MODEL?.trim() ||
-          (inferred === 'anthropic'
-            ? env.ANTHROPIC_MODEL?.trim() || 'claude-3-5-sonnet-latest'
+          inferred === 'anthropic'
+            ? env.LLM_MODEL?.trim() || env.ANTHROPIC_MODEL?.trim() || 'claude-3-5-sonnet-latest'
             : inferred === 'gemini'
-              ? env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash'
-              : env.OPENAI_MODEL?.trim() || 'gpt-4o-mini'),
-        baseUrl: (env.LLM_BASE_URL || env.OPENAI_BASE_URL || 'https://api.openai.com/v1')
-          .trim()
-          .replace(/\/$/, ''),
+              ? env.LLM_MODEL?.trim() || env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash'
+              : env.LLM_MODEL?.trim() || openAiResolved.model,
+        baseUrl: openAiResolved.baseUrl,
         keySource: 'LLM_API_KEY',
       };
     }
@@ -580,7 +596,7 @@ async function callConfiguredLlm({
         max_tokens: 900,
         messages: [{ role: 'system', content: systemPrompt }, ...messages],
       }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(30_000),
     });
 
     const json = await resp.json().catch(() => ({}));
@@ -591,7 +607,11 @@ async function callConfiguredLlm({
       throw err;
     }
 
-    const answer = json?.choices?.[0]?.message?.content?.trim();
+    const answer = (
+      json?.choices?.[0]?.message?.content ||
+      json?.choices?.[0]?.message?.reasoning_content ||
+      ''
+    ).trim();
     if (!answer) throw new Error('OpenAI API returned an empty response.');
     return { answer };
   }
@@ -613,7 +633,7 @@ async function callConfiguredLlm({
           content: m.content,
         })),
       }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(30_000),
     });
 
     const json = await resp.json().catch(() => ({}));
@@ -647,7 +667,7 @@ async function callConfiguredLlm({
           maxOutputTokens: 900,
         },
       }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(30_000),
     });
 
     const json = await resp.json().catch(() => ({}));

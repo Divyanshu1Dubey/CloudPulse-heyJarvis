@@ -6,6 +6,7 @@ import {
   RebootInstancesCommand,
 } from '@aws-sdk/client-ec2';
 import { normalizeTags } from '../core/pluginRegistry.js';
+import { awsClientConfig } from '../core/awsCredentials.js';
 import { enrichResourceWithCost } from '../core/pricingEstimator.js';
 import { defaultProductClassifier } from '../core/productClassifier.js';
 
@@ -43,7 +44,7 @@ function mapEc2Instance(instance, region) {
 }
 
 async function listRegionInstances(region) {
-  const client = new EC2Client({ region });
+  const client = new EC2Client(awsClientConfig(region));
   const items = [];
   let nextToken;
 
@@ -222,7 +223,7 @@ export default {
       throw err;
     }
 
-    const client = new EC2Client({ region });
+    const client = new EC2Client(awsClientConfig(region));
     if (action === 'start') {
       await client.send(new StartInstancesCommand({ InstanceIds: [resourceId] }));
     } else if (action === 'stop') {

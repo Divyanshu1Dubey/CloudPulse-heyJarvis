@@ -7,6 +7,7 @@ import {
   GetCostForecastCommand,
 } from '@aws-sdk/client-cost-explorer';
 import { BudgetsClient, DescribeBudgetsCommand } from '@aws-sdk/client-budgets';
+import { awsClientConfig } from './awsCredentials.js';
 import { generateDemoCosts } from './demoData.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,7 +23,7 @@ function formatDateYYYYMMDD(date) {
  */
 export class CostService {
   constructor({
-    ttlSeconds = Number(process.env.COST_CACHE_TTL_SECONDS || 3600),
+    ttlSeconds = Number(process.env.COST_CACHE_TTL_SECONDS || 300),
     cacheFilePath = DEFAULT_CACHE_FILE,
     database = null,
     ceClientFactory = null,
@@ -32,11 +33,15 @@ export class CostService {
     this.cacheFilePath = cacheFilePath;
     this.database = database;
     this.customCeFactory = Boolean(ceClientFactory);
-    this.ceClientFactory = ceClientFactory || (() => new CostExplorerClient({ region: 'us-east-1' }));
+    this.ceClientFactory =
+      ceClientFactory || (() => new CostExplorerClient(awsClientConfig('us-east-1')));
     this.budgetsClientFactory =
       budgetsClientFactory ||
-      (this.customCeFactory ? null : () => new BudgetsClient({ region: 'us-east-1' }));
+      (this.customCeFactory
+        ? null
+        : () => new BudgetsClient(awsClientConfig('us-east-1')));
     this.memoryCache = new Map();
+    this.inFlight = new Map();
     this.diskLoaded = false;
   }
 
@@ -62,34 +67,45 @@ export class CostService {
       }
     }
 
-    const payload = demoMode
-      ? {
-          ...generateDemoCosts(),
-          excludeCredits,
-          budgetName: 'Demo Organization Monthly Budget',
-          budgetSource: 'demo-simulated',
-        }
-      : await this.#fetchLiveAwsCosts({ accountId, excludeCredits });
+    if (this.inFlight.has(cacheKey)) {
+      return this.inFlight.get(cacheKey);
+    }
 
-    const cachedAt = Date.now();
-    const expiresAt = cachedAt + this.ttlMs;
+    const job = (async () => {
+      const payload = demoMode
+        ? {
+            ...generateDemoCosts(),
+            excludeCredits,
+            budgetName: 'Demo Organization Monthly Budget',
+            budgetSource: 'demo-simulated',
+          }
+        : await this.#fetchLiveAwsCosts({ accountId, excludeCredits });
 
-    this.memoryCache.set(cacheKey, { cachedAt, expiresAt, payload });
-    await this.#persistCache({
-      cacheKey,
-      accountId,
-      mode: demoMode ? 'demo' : 'live',
-      excludeCredits,
-      cachedAt,
-      expiresAt,
-      payload,
+      const cachedAt = Date.now();
+      const expiresAt = cachedAt + this.ttlMs;
+
+      this.memoryCache.set(cacheKey, { cachedAt, expiresAt, payload });
+      await this.#persistCache({
+        cacheKey,
+        accountId,
+        mode: demoMode ? 'demo' : 'live',
+        excludeCredits,
+        cachedAt,
+        expiresAt,
+        payload,
+      });
+
+      return this.#withCacheMetadata(payload, {
+        hit: false,
+        cachedAt,
+        expiresAt,
+      });
+    })().finally(() => {
+      this.inFlight.delete(cacheKey);
     });
 
-    return this.#withCacheMetadata(payload, {
-      hit: false,
-      cachedAt,
-      expiresAt,
-    });
+    this.inFlight.set(cacheKey, job);
+    return job;
   }
 
   async clearCache() {

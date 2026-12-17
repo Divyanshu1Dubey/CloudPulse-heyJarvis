@@ -20,6 +20,15 @@ export function fetchHealth() {
   return requestJson('/api/health');
 }
 
+export function fetchDashboard({ regions = [], excludeCredits = true, refresh = false } = {}) {
+  const params = new URLSearchParams();
+  if (regions.length > 0) params.set('regions', regions.join(','));
+  params.set('excludeCredits', String(Boolean(excludeCredits)));
+  if (refresh) params.set('refresh', 'true');
+  const qs = params.toString();
+  return requestJson(`/api/dashboard${qs ? `?${qs}` : ''}`);
+}
+
 export function fetchDbStatus() {
   return requestJson('/api/db/status');
 }

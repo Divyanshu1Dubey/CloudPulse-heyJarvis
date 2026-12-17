@@ -1,8 +1,9 @@
 import { RDSClient, DescribeDBInstancesCommand } from '@aws-sdk/client-rds';
 import { normalizeTags } from '../core/pluginRegistry.js';
+import { awsClientConfig } from '../core/awsCredentials.js';
 
 async function listRegionDbInstances(region) {
-  const client = new RDSClient({ region });
+  const client = new RDSClient(awsClientConfig(region));
   const items = [];
   let marker;
 

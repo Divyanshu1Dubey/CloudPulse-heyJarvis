@@ -125,7 +125,7 @@ export default function Sidebar({
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-[280px] flex-col justify-between bg-white px-5 pb-6 pt-7 shadow-horizon transition-transform duration-200 dark:bg-navy-800 dark:shadow-none xl:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-screen w-[268px] flex-col justify-between overflow-y-auto bg-white px-4 pb-5 pt-6 shadow-horizon transition-transform duration-200 dark:border-r dark:border-white/10 dark:bg-navy-800 dark:shadow-none xl:translate-x-0 ${
           open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -178,7 +178,7 @@ export default function Sidebar({
             </span>
           </div>
 
-          <div className="my-5 h-px bg-slate-200/80 dark:bg-white/10" />
+          <div className="my-4 h-px bg-slate-200/80 dark:bg-white/10" />
 
           {/* Navigation Links */}
           <nav className="space-y-1.5" aria-label="Sidebar Navigation">
@@ -236,12 +236,12 @@ export default function Sidebar({
         </div>
 
         {/* Bottom Horizon Gradient Status Card */}
-        <div className="relative mt-10 rounded-[20px] bg-gradient-to-br from-[#868CFF] via-[#432CF3] to-brand-500 px-4 pb-4 pt-11 text-white shadow-lg shadow-brand-500/25">
-          <div className="absolute -top-7 left-1/2 flex h-14 w-14 -translate-x-1/2 items-center justify-center rounded-full border-4 border-white bg-gradient-to-b from-[#868CFF] to-brand-500 shadow-md dark:border-navy-800">
+        <div className="relative mt-8 shrink-0 rounded-[20px] bg-gradient-to-br from-[#868CFF] via-[#432CF3] to-brand-500 px-4 pb-4 pt-9 text-white shadow-lg shadow-brand-500/25">
+          <div className="absolute -top-6 left-1/2 flex h-12 w-12 -translate-x-1/2 items-center justify-center rounded-full border-4 border-white bg-gradient-to-b from-[#868CFF] to-brand-500 shadow-md dark:border-navy-800">
             {demoMode ? (
-              <FlaskConical className="h-6 w-6 text-white" />
+              <FlaskConical className="h-5 w-5 text-white" />
             ) : (
-              <ShieldCheck className="h-6 w-6 text-white" />
+              <ShieldCheck className="h-5 w-5 text-white" />
             )}
           </div>
 
