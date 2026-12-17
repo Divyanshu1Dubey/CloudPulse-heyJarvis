@@ -1,806 +1,951 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
   FlaskConical,
-  Info,
   RefreshCw,
   Terminal,
   X,
 } from 'lucide-react';
-
 import {
-  fetchHealth,
-  fetchResources,
+  discoverActiveRegions,
   fetchCosts,
+  fetchDbStatus,
+  fetchHealth,
   fetchInsights,
   fetchProducts,
   fetchRecentEvents,
-  fetchLearningStatus,
-  triggerResourceAction,
+  fetchResources,
   reassignResourceProduct,
   setAppMode,
   syncAll,
-  discoverActiveRegions,
+  triggerResourceAction,
 } from './api/client.js';
-import { downloadExport } from './utils/exportUtils.js';
 import { useCloudPulseStream } from './hooks/useCloudPulseStream.js';
-
+import { downloadExport } from './utils/exportUtils.js';
+import Sidebar from './components/Sidebar.jsx';
 import HeaderBar from './components/HeaderBar.jsx';
 import KpiCards from './components/KpiCards.jsx';
+import ProductPortfolioCards, {
+  PRODUCT_ORDER,
+} from './components/ProductPortfolioCards.jsx';
 import CostCharts from './components/CostCharts.jsx';
-import AiInsightsPanel from './components/AiInsightsPanel.jsx';
 import ResourceTable from './components/ResourceTable.jsx';
+import AiInsightsPanel from './components/AiInsightsPanel.jsx';
+import AwsLearningCenter from './components/AwsLearningCenter.jsx';
+import DatabaseActivityPanel from './components/DatabaseActivityPanel.jsx';
 import ResourceDrawer from './components/ResourceDrawer.jsx';
 import ActionModal from './components/ActionModal.jsx';
-import EventStream from './components/EventStream.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
-import AwsLearningCenter from './components/AwsLearningCenter.jsx';
-import ProductPortfolioCards from './components/ProductPortfolioCards.jsx';
 
-const SSO_ERROR_RE =
-  /token is expired|sso session|expiredtoken|invalidclienttokenid|credentialsprovidererror|unable to load credentials|could not load credentials/i;
-
-function getSsoLoginCommand(credentials) {
-  const source = String(credentials?.source || '');
-  const match =
-    source.match(/AWS_PROFILE=([A-Za-z0-9._-]+)/i) ||
-    source.match(/profile[:\s(]+([A-Za-z0-9._-]+-\d{12})/i) ||
-    source.match(/\(([^)]+)\)/);
-  const profile = match?.[1]?.trim();
-  if (profile && !/default chain|sdk|environment/i.test(profile)) {
-    return `aws sso login --profile ${profile}`;
-  }
-  return 'aws sso login';
+function getResourceEnv(r) {
+  const raw =
+    r?.tags?.Environment ||
+    r?.tags?.Env ||
+    r?.tags?.Stage ||
+    r?.env ||
+    r?.environment ||
+    '';
+  return String(raw).trim();
 }
 
-function buildAwsErrorBanner(errors, credentials) {
-  const normalized = (errors || []).filter((e) => e && e.message);
-  if (normalized.length === 0) return null;
+function extractSsoProfile(credentials) {
+  const src = String(credentials?.source || '');
+  const match = src.match(/AWS Profile \(([^·)]+)/i);
+  return match ? match[1].trim() : '';
+}
 
-  const ssoErrors = normalized.filter((e) => SSO_ERROR_RE.test(String(e.message)));
-  const otherErrors = normalized.filter((e) => !SSO_ERROR_RE.test(String(e.message)));
-
-  if (ssoErrors.length > 0) {
-    const affectedServices = Array.from(
-      new Set(ssoErrors.map((e) => String(e.service || 'AWS').toUpperCase()))
-    );
-    const cliCommand = getSsoLoginCommand(credentials);
-    const extraNote =
-      otherErrors.length > 0
-        ? ` Additional warnings: ${otherErrors
-            .slice(0, 2)
-            .map((e) => `${String(e.service || '').toUpperCase()}: ${e.message}`)
-            .join(' · ')}`
-        : '';
-    return {
-      type: 'warning',
-      ssoExpired: true,
-      services: affectedServices,
-      cliCommand,
-      title: 'AWS SSO Session Expired',
-      message: `Your local AWS SSO token has expired for ${affectedServices.join(', ')}. Refresh your session in a terminal and click Retry, or switch to Demo Mode to explore CloudPulse right away.${extraNote}`,
-    };
-  }
-
-  const deduped = [];
-  const seenMsg = new Set();
-  for (const e of otherErrors) {
-    const key = `${e.service || ''}:${e.message}`;
-    if (!seenMsg.has(key)) {
-      seenMsg.add(key);
-      deduped.push(`${String(e.service || 'AWS').toUpperCase()}: ${e.message}`);
-    }
-  }
-  return {
-    type: 'warning',
-    message: `Partial discovery warning (${deduped.length}): ${deduped.slice(0, 3).join(' · ')}${
-      deduped.length > 3 ? ` (+${deduped.length - 3} more)` : ''
-    }`,
-  };
+function isSsoErrorMessage(msg = '') {
+  return /sso|token|expired|unauthorized|re-authenticate|login/i.test(String(msg));
 }
 
 export default function App() {
+  const [isDark, setIsDark] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('cloudpulse-theme') === 'dark';
+  });
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeView, setActiveView] = useState('command-center');
-  const [learningStatus, setLearningStatus] = useState(null);
-  const [productSummary, setProductSummary] = useState(null);
-  const [productFilter, setProductFilter] = useState('all');
+
   const [demoMode, setDemoMode] = useState(true);
   const [credentials, setCredentials] = useState(null);
   const [availableRegions, setAvailableRegions] = useState([
-    'ap-south-1',
+    'us-east-2',
     'us-east-1',
     'us-west-2',
     'eu-west-1',
+    'ap-south-1',
   ]);
-  const [selectedRegions, setSelectedRegions] = useState(['ap-south-1']);
+  const [selectedRegions, setSelectedRegions] = useState(['us-east-2']);
 
   const [resources, setResources] = useState([]);
+  const [productSummary, setProductSummary] = useState(null);
   const [costs, setCosts] = useState(null);
   const [insights, setInsights] = useState(null);
-  const [excludeCredits, setExcludeCredits] = useState(true);
+  const [learningStatus, setLearningStatus] = useState(null);
+  const [dbStatus, setDbStatus] = useState(null);
   const [events, setEvents] = useState([]);
 
-  const [loadingResources, setLoadingResources] = useState(true);
-  const [refreshingCosts, setRefreshingCosts] = useState(false);
-  const [discoveringRegions, setDiscoveringRegions] = useState(false);
-  const [dbStatus, setDbStatus] = useState(null);
-  const [modeSwitching, setModeSwitching] = useState(false);
-  const [exporting, setExporting] = useState(false);
-
-  // Filter states
   const [accountFilter, setAccountFilter] = useState('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [productFilter, setProductFilter] = useState('all');
   const [serviceFilter, setServiceFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [regionFilter, setRegionFilter] = useState('all');
-  const [quickFilter, setQuickFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [quickFilter, setQuickFilter] = useState(null);
+  const [excludeCredits, setExcludeCredits] = useState(true);
 
-  // Modals, drawers, palette & toasts
-  const [commandOpen, setCommandOpen] = useState(false);
-  const [modalState, setModalState] = useState(null);
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingCosts, setRefreshingCosts] = useState(false);
+  const [modeSwitching, setModeSwitching] = useState(false);
+  const [discoveringRegions, setDiscoveringRegions] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
   const [inspectedResource, setInspectedResource] = useState(null);
+  const [actionModal, setActionModal] = useState(null);
   const [actionSubmitting, setActionSubmitting] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
   const [banner, setBanner] = useState(null);
-  const [copiedCli, setCopiedCli] = useState(false);
+  const [copiedSsoCmd, setCopiedSsoCmd] = useState(false);
   const [toasts, setToasts] = useState([]);
 
-  // Global Cmd+K / Ctrl+K shortcut opens Command Palette
   useEffect(() => {
-    function handleKeyDown(e) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setCommandOpen((v) => !v);
-      }
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+      localStorage.setItem('cloudpulse-theme', 'dark');
+    } else {
+      root.classList.remove('dark');
+      localStorage.setItem('cloudpulse-theme', 'light');
     }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isDark]);
+
+  const handleToggleTheme = useCallback(() => {
+    setIsDark((prev) => !prev);
   }, []);
 
-  const pushEvent = useCallback((evt) => {
-    setEvents((prev) => [evt, ...prev].slice(0, 40));
-  }, []);
-
-  const pushToast = useCallback((toast) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { id, ...toast }].slice(-4));
+  const pushToast = useCallback((message, tone = 'info') => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4500);
   }, []);
 
-  const loadInsights = useCallback(
-    async ({ regions = selectedRegions, nextExcludeCredits = excludeCredits } = {}) => {
-      try {
-        const data = await fetchInsights({ regions, excludeCredits: nextExcludeCredits });
-        setInsights(data);
-      } catch {
-        // Non-fatal if insights endpoint is still initializing
-      }
-    },
-    [selectedRegions, excludeCredits]
-  );
-
-  const loadProducts = useCallback(
-    async ({ regions = selectedRegions, nextExcludeCredits = excludeCredits } = {}) => {
-      try {
-        const data = await fetchProducts({ regions, excludeCredits: nextExcludeCredits });
-        setProductSummary(data);
-      } catch {
-        // Non-fatal if product summary is initializing
-      }
-    },
-    [selectedRegions, excludeCredits]
-  );
-
-  const loadResources = useCallback(
-    async ({ regions = selectedRegions, notify = false, creds = credentials } = {}) => {
-      setLoadingResources(true);
-      try {
-        const data = await fetchResources({ regions, notify });
-        setResources(data.resources || []);
-        if (data.productSummary) {
-          setProductSummary((prev) => prev || data.productSummary);
-        }
-        if (data.meta?.errors?.length > 0) {
-          setBanner(buildAwsErrorBanner(data.meta.errors, creds));
-        } else {
-          setBanner((prev) => (prev?.ssoExpired ? null : prev));
-        }
-      } catch (err) {
-        setBanner(
-          SSO_ERROR_RE.test(String(err.message))
-            ? buildAwsErrorBanner([{ service: 'AWS', message: err.message }], creds)
-            : { type: 'error', message: err.message }
-        );
-      } finally {
-        setLoadingResources(false);
-      }
-    },
-    [selectedRegions, credentials]
-  );
-
-  const loadCosts = useCallback(
-    async ({ forceRefresh = false, nextExcludeCredits = excludeCredits, creds = credentials } = {}) => {
-      setRefreshingCosts(true);
-      try {
-        const data = await fetchCosts({
-          forceRefresh,
-          excludeCredits: nextExcludeCredits,
-        });
-        setCosts(data);
-      } catch (err) {
-        if (SSO_ERROR_RE.test(String(err.message))) {
-          setBanner((prev) => {
-            if (prev?.ssoExpired) {
-              const services = Array.from(new Set([...(prev.services || []), 'Cost Explorer']));
-              return {
-                ...prev,
-                services,
-                message: `Your local AWS SSO token has expired for ${services.join(', ')}. Refresh your session in a terminal and click Retry, or switch to Demo Mode to explore CloudPulse right away.`,
-              };
-            }
-            return buildAwsErrorBanner(
-              [{ service: 'Cost Explorer', message: err.message }],
-              creds
-            );
-          });
-        } else {
-          setBanner({ type: 'error', message: `Cost Explorer: ${err.message}` });
-        }
-      } finally {
-        setRefreshingCosts(false);
-      }
-    },
-    [excludeCredits, credentials]
-  );
-
-  useEffect(() => {
-    let active = true;
-    async function bootstrap() {
-      try {
-        const health = await fetchHealth();
-        if (!active) return;
-        setDemoMode(Boolean(health.demoMode));
-        setCredentials(health.credentials || null);
-        if (health.database) {
-          setDbStatus(health.database);
-        }
-        if (health.learningCenterLlm) {
-          setLearningStatus(health.learningCenterLlm);
-        } else {
-          fetchLearningStatus().then((st) => active && setLearningStatus(st)).catch(() => {});
-        }
-        if (health.availableRegions?.length) {
-          setAvailableRegions(health.availableRegions);
-        }
-        const initialRegions = health.defaultRegions?.length
-          ? health.defaultRegions
-          : ['us-east-1', 'us-west-2', 'eu-west-1', 'ap-south-1'];
-        setSelectedRegions(initialRegions);
-
-        const [recentResp] = await Promise.all([
-          fetchRecentEvents().catch(() => ({ events: [] })),
-          loadResources({ regions: initialRegions, creds: health.credentials || null }),
-          loadCosts({ forceRefresh: false, creds: health.credentials || null }),
-          loadInsights({ regions: initialRegions }),
-          loadProducts({ regions: initialRegions }),
-        ]);
-        if (active && recentResp?.events) {
-          setEvents(recentResp.events);
-        }
-      } catch (err) {
-        if (active) {
-          setBanner({ type: 'error', message: `Failed to connect to backend: ${err.message}` });
-          setLoadingResources(false);
-        }
-      }
-    }
-    bootstrap();
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const pushEvent = useCallback((ev) => {
+    setEvents((prev) => [ev, ...prev].slice(0, 120));
   }, []);
 
-  const handleResourceUpdated = useCallback(
-    (payload) => {
-      pushEvent(payload);
-      setResources((prev) =>
-        prev.map((item) => {
-          if (item.id === payload.resourceId && item.service === payload.service) {
-            return {
-              ...item,
-              status: payload.status,
-              ...(payload.resource || {}),
-            };
-          }
-          return item;
-        })
-      );
-      setInspectedResource((curr) => {
-        if (curr && curr.id === payload.resourceId && curr.service === payload.service) {
-          return { ...curr, status: payload.status, ...(payload.resource || {}) };
-        }
-        return curr;
-      });
-      if (payload.action === 'reassign-product' && payload.product) {
-        pushToast({
-          title: `${payload.resourceId} assigned to ${payload.product}`,
-          detail: `${payload.region || ''} · Live SSE update`,
-        });
-      } else if (['running', 'stopped'].includes(String(payload.status || '').toLowerCase())) {
-        pushToast({
-          title: `${payload.resourceId} is now ${payload.status}`,
-          detail: `${payload.region || ''} · Live SSE update`,
-        });
+  const refreshDataBundle = useCallback(
+    async ({ regions, excludeCreds = excludeCredits, forceRefresh = false } = {}) => {
+      const targetRegions =
+        regions && regions.length > 0 ? regions : selectedRegions;
+
+      const [resResult, prodResult, costResult, insResult, evtResult, dbResult] =
+        await Promise.allSettled([
+          fetchResources({ regions: targetRegions }),
+          fetchProducts({
+            regions: targetRegions,
+            excludeCredits: excludeCreds,
+            forceRefresh,
+          }),
+          fetchCosts({ forceRefresh, excludeCredits: excludeCreds }),
+          fetchInsights({
+            regions: targetRegions,
+            excludeCredits: excludeCreds,
+            forceRefresh,
+          }),
+          fetchRecentEvents(),
+          fetchDbStatus(),
+        ]);
+
+      if (resResult.status === 'fulfilled') {
+        const list = resResult.value?.resources || [];
+        setResources(list);
+        setInspectedResource((curr) =>
+          curr ? list.find((item) => item.id === curr.id) || curr : null
+        );
+      }
+      if (prodResult.status === 'fulfilled') {
+        setProductSummary(prodResult.value);
+      }
+      if (costResult.status === 'fulfilled') {
+        setCosts(costResult.value);
+      }
+      if (insResult.status === 'fulfilled') {
+        setInsights(insResult.value);
+      }
+      if (evtResult.status === 'fulfilled' && Array.isArray(evtResult.value?.events)) {
+        setEvents(evtResult.value.events);
+      }
+      if (dbResult.status === 'fulfilled') {
+        setDbStatus(dbResult.value);
       }
     },
-    [pushEvent, pushToast]
+    [excludeCredits, selectedRegions]
   );
 
-  const handleModeChanged = useCallback(
-    (payload) => {
-      pushEvent(payload);
-      setDemoMode(Boolean(payload.demoMode));
-    },
-    [pushEvent]
-  );
+  const bootstrap = useCallback(async () => {
+    setBootstrapping(true);
+    try {
+      const health = await fetchHealth();
+      setDemoMode(Boolean(health.demoMode));
+      setCredentials(health.credentials || null);
+      if (health.learningCenterLlm) setLearningStatus(health.learningCenterLlm);
+      if (health.database) setDbStatus(health.database);
+
+      const avail =
+        health.availableRegions?.length > 0
+          ? health.availableRegions
+          : availableRegions;
+      setAvailableRegions(avail);
+
+      const initialRegions =
+        health.defaultRegions?.length > 0
+          ? health.defaultRegions
+          : [avail[0] || 'us-east-2'];
+      setSelectedRegions(initialRegions);
+
+      if (!health.demoMode && health.credentials && !health.credentials.detected) {
+        setBanner({
+          tone: 'amber',
+          ssoExpired: isSsoErrorMessage(health.credentials.error),
+          profile: extractSsoProfile(health.credentials),
+          message:
+            health.credentials.error ||
+            'AWS credentials could not be validated. Run aws sso login or switch to Demo Mode.',
+        });
+      } else {
+        setBanner(null);
+      }
+
+      await refreshDataBundle({ regions: initialRegions });
+    } catch (err) {
+      setBanner({
+        tone: 'rose',
+        message: err.message || 'Unable to connect to CloudPulse backend API.',
+      });
+    } finally {
+      setBootstrapping(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    bootstrap();
+  }, [bootstrap]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const { sseStatus, secondsAgo } = useCloudPulseStream({
-    onConnected: pushEvent,
-    onResourceUpdated: handleResourceUpdated,
-    onInventorySynced: pushEvent,
-    onModeChanged: handleModeChanged,
+    onConnected: (payload) => {
+      pushEvent({
+        id: `sse-conn-${Date.now()}`,
+        type: 'connected',
+        message: payload?.message || 'Connected to CloudPulse SSE telemetry stream',
+        timestamp: payload?.timestamp || new Date().toISOString(),
+      });
+    },
+    onResourceUpdated: (payload) => {
+      if (payload?.resource) {
+        setResources((prev) => {
+          const exists = prev.some((r) => r.id === payload.resource.id);
+          return exists
+            ? prev.map((r) => (r.id === payload.resource.id ? payload.resource : r))
+            : prev;
+        });
+        setInspectedResource((curr) =>
+          curr?.id === payload.resource.id ? payload.resource : curr
+        );
+      }
+      pushEvent({
+        id: `sse-res-${Date.now()}`,
+        type: 'resource_updated',
+        resourceId: payload?.resourceId,
+        status: payload?.status,
+        region: payload?.region,
+        message: `${payload?.service?.toUpperCase() || 'AWS'} ${payload?.resourceId || ''} → ${
+          payload?.status || payload?.product || payload?.action || 'updated'
+        }`,
+        timestamp: new Date().toISOString(),
+      });
+    },
+    onInventorySynced: (payload) => {
+      pushEvent({
+        id: `sse-sync-${Date.now()}`,
+        type: 'inventory_synced',
+        region: Array.isArray(payload?.regions) ? payload.regions.join(', ') : '',
+        message: `Synced ${payload?.count ?? 0} AWS resource(s)`,
+        timestamp: payload?.syncedAt || new Date().toISOString(),
+      });
+    },
+    onModeChanged: (payload) => {
+      pushEvent({
+        id: `sse-mode-${Date.now()}`,
+        type: 'mode_changed',
+        message: `Switched to ${payload?.demoMode ? 'Demo Simulation' : 'Live AWS'} mode`,
+        timestamp: new Date().toISOString(),
+      });
+    },
   });
+
+  const handleFullSync = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const result = await syncAll({
+        regions: selectedRegions,
+        excludeCredits,
+        discoverRegions: false,
+      });
+      if (Array.isArray(result.resources)) setResources(result.resources);
+      if (result.productSummary) setProductSummary(result.productSummary);
+      if (result.costs) setCosts(result.costs);
+      if (result.insights) setInsights(result.insights);
+      if (result.db) setDbStatus(result.db);
+
+      const health = await fetchHealth().catch(() => null);
+      if (health?.credentials) setCredentials(health.credentials);
+      setBanner(null);
+
+      pushToast(
+        `Synced ${result.resources?.length ?? 0} resource(s) across ${
+          result.regionsScanned?.length || selectedRegions.length
+        } region(s).`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(err.message || 'Sync failed.', 'error');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [selectedRegions, excludeCredits, pushToast]);
+
+  const handleForceRefreshCosts = useCallback(async () => {
+    setRefreshingCosts(true);
+    try {
+      const [nextCosts, nextProducts, nextInsights] = await Promise.all([
+        fetchCosts({ forceRefresh: true, excludeCredits }),
+        fetchProducts({
+          regions: selectedRegions,
+          excludeCredits,
+          forceRefresh: true,
+        }),
+        fetchInsights({
+          regions: selectedRegions,
+          excludeCredits,
+          forceRefresh: true,
+        }),
+      ]);
+      setCosts(nextCosts);
+      setProductSummary(nextProducts);
+      setInsights(nextInsights);
+      pushToast('Billing & Cost Explorer cache refreshed.', 'success');
+    } catch (err) {
+      pushToast(err.message || 'Cost refresh failed.', 'error');
+    } finally {
+      setRefreshingCosts(false);
+    }
+  }, [excludeCredits, selectedRegions, pushToast]);
+
+  const handleDiscoverRegions = useCallback(async () => {
+    setDiscoveringRegions(true);
+    try {
+      const data = await discoverActiveRegions();
+      const active =
+        data.activeRegions?.length > 0 ? data.activeRegions : selectedRegions;
+      const mergedAvailable = Array.from(
+        new Set([...(data.availableRegions || []), ...availableRegions, ...active])
+      );
+      setAvailableRegions(mergedAvailable);
+      setSelectedRegions(active);
+      await refreshDataBundle({ regions: active });
+      pushToast(`Auto-detected ${active.length} active region(s).`, 'success');
+    } catch (err) {
+      pushToast(err.message || 'Region auto-detection failed.', 'error');
+    } finally {
+      setDiscoveringRegions(false);
+    }
+  }, [availableRegions, selectedRegions, refreshDataBundle, pushToast]);
+
+  const handleToggleMode = useCallback(
+    async (nextDemoMode) => {
+      const targetDemo =
+        typeof nextDemoMode === 'boolean' ? nextDemoMode : !demoMode;
+      setModeSwitching(true);
+      try {
+        const res = await setAppMode(targetDemo);
+        setDemoMode(Boolean(res.demoMode));
+        setCredentials(res.credentials || null);
+        setAccountFilter('all');
+        setProductFilter('all');
+        setServiceFilter('all');
+        setStatusFilter('all');
+        setRegionFilter('all');
+        setBanner(null);
+        await refreshDataBundle({ regions: selectedRegions, forceRefresh: true });
+        pushToast(
+          res.demoMode
+            ? 'Switched to Demo Simulation mode.'
+            : `Connected Live AWS (${res.credentials?.accountId || 'verified'}).`,
+          'success'
+        );
+      } catch (err) {
+        const creds = err.data?.credentials || credentials;
+        setBanner({
+          tone: 'amber',
+          ssoExpired: isSsoErrorMessage(err.message || creds?.error),
+          profile: extractSsoProfile(creds),
+          message: err.message || 'Unable to switch to Live AWS mode.',
+        });
+        pushToast(err.message || 'Mode switch failed.', 'error');
+      } finally {
+        setModeSwitching(false);
+      }
+    },
+    [demoMode, credentials, selectedRegions, refreshDataBundle, pushToast]
+  );
+
+  const handleChangeRegions = useCallback(
+    async (nextRegions) => {
+      setSelectedRegions(nextRegions);
+      await refreshDataBundle({ regions: nextRegions });
+    },
+    [refreshDataBundle]
+  );
+
+  const handleToggleExcludeCredits = useCallback(
+    async (nextExcludeCredits) => {
+      setExcludeCredits(nextExcludeCredits);
+      await refreshDataBundle({
+        regions: selectedRegions,
+        excludeCreds: nextExcludeCredits,
+        forceRefresh: true,
+      });
+    },
+    [selectedRegions, refreshDataBundle]
+  );
+
+  const handleReassignProduct = useCallback(
+    async (idOrResource, newProduct) => {
+      const target =
+        typeof idOrResource === 'object' && idOrResource !== null
+          ? idOrResource
+          : resources.find((r) => r.id === idOrResource) || inspectedResource;
+      if (!target) return;
+
+      try {
+        const res = await reassignResourceProduct({
+          service: target.service,
+          id: target.id,
+          product: newProduct,
+          region: target.region,
+        });
+        if (res.resource) {
+          setResources((prev) =>
+            prev.map((r) => (r.id === res.resource.id ? res.resource : r))
+          );
+          setInspectedResource((curr) =>
+            curr?.id === res.resource.id ? res.resource : curr
+          );
+        }
+        const [nextProducts, nextInsights] = await Promise.all([
+          fetchProducts({ regions: selectedRegions, excludeCredits }),
+          fetchInsights({ regions: selectedRegions, excludeCredits }),
+        ]);
+        setProductSummary(nextProducts);
+        setInsights(nextInsights);
+
+        pushToast(
+          res.awsTagWarning
+            ? `Reassigned ${target.name || target.id} to ${res.product} locally (${res.awsTagWarning}).`
+            : `Assigned ${target.name || target.id} to ${res.product}.`,
+          res.awsTagWarning ? 'info' : 'success'
+        );
+      } catch (err) {
+        pushToast(err.message || 'Workload reassignment failed.', 'error');
+      }
+    },
+    [resources, inspectedResource, selectedRegions, excludeCredits, pushToast]
+  );
+
+  const handleConfirmAction = useCallback(
+    async (actionArg, resourceArg) => {
+      const action = actionArg || actionModal?.action;
+      const target = resourceArg || actionModal?.resource;
+      if (!action || !target) return;
+
+      setActionSubmitting(true);
+      try {
+        const res = await triggerResourceAction({
+          service: target.service,
+          id: target.id,
+          action,
+          region: target.region,
+        });
+        if (res.resource) {
+          setResources((prev) =>
+            prev.map((r) => (r.id === res.resource.id ? res.resource : r))
+          );
+          setInspectedResource((curr) =>
+            curr?.id === res.resource.id ? res.resource : curr
+          );
+        }
+        setActionModal(null);
+        pushToast(
+          `${action.toUpperCase()} accepted for ${target.name || target.id}.`,
+          'success'
+        );
+      } catch (err) {
+        pushToast(err.message || `Failed to ${action} resource.`, 'error');
+      } finally {
+        setActionSubmitting(false);
+      }
+    },
+    [actionModal, pushToast]
+  );
+
+  const handleExport = useCallback(
+    async (format) => {
+      setExporting(true);
+      try {
+        await downloadExport({
+          format,
+          regions: regionFilter !== 'all' ? [regionFilter] : selectedRegions,
+          services: serviceFilter !== 'all' ? [serviceFilter] : [],
+          product: productFilter,
+          search: searchQuery,
+          status: statusFilter,
+        });
+        pushToast(`Exported telemetry report (${format.toUpperCase()}).`, 'success');
+      } catch (err) {
+        pushToast(err.message || 'Export failed.', 'error');
+      } finally {
+        setExporting(false);
+      }
+    },
+    [
+      regionFilter,
+      selectedRegions,
+      serviceFilter,
+      productFilter,
+      searchQuery,
+      statusFilter,
+      pushToast,
+    ]
+  );
 
   const availableEnvs = useMemo(() => {
     const envs = new Set();
     for (const r of resources) {
-      const val = r.tags?.Environment || r.tags?.Env || r.tags?.Stage;
-      if (val) envs.add(val);
+      const env = getResourceEnv(r);
+      if (env) envs.add(env);
     }
     return Array.from(envs).sort();
   }, [resources]);
 
   const scopedResources = useMemo(() => {
-    if (accountFilter === 'all') return resources;
-    return resources.filter(
-      (r) => (r.tags?.Environment || r.tags?.Env || r.tags?.Stage) === accountFilter
-    );
+    if (!accountFilter || accountFilter === 'all') return resources;
+    const wanted = accountFilter.toLowerCase();
+    return resources.filter((r) => getResourceEnv(r).toLowerCase() === wanted);
   }, [resources, accountFilter]);
 
-  async function handleToggleMode(targetDemoMode) {
-    if (targetDemoMode === demoMode) return;
-    setModeSwitching(true);
-    setBanner(null);
-    try {
-      const result = await setAppMode(targetDemoMode);
-      setDemoMode(Boolean(result.demoMode));
-      setCredentials(result.credentials);
-      setAccountFilter('all');
-      setProductFilter('all');
-      setBanner({
-        type: 'success',
-        message: result.demoMode
-          ? 'Switched to Demo Mode (simulated AWS resources & Cost Explorer).'
-          : `Connected to Live AWS Account ${result.credentials.accountId} via ${result.credentials.source}.`,
-      });
-      await Promise.all([
-        loadResources({ regions: selectedRegions, notify: true }),
-        loadCosts({ forceRefresh: false }),
-        loadInsights({ regions: selectedRegions }),
-        loadProducts({ regions: selectedRegions }),
-      ]);
-    } catch (err) {
-      setBanner({ type: 'error', message: err.message });
-    } finally {
-      setModeSwitching(false);
-    }
-  }
-
-  async function handleChangeRegions(nextRegions) {
-    setSelectedRegions(nextRegions);
-    setRegionFilter('all');
-    await Promise.all([
-      loadResources({ regions: nextRegions, notify: true }),
-      loadInsights({ regions: nextRegions }),
-      loadProducts({ regions: nextRegions }),
-    ]);
-  }
-
-  function handleToggleExcludeCredits(nextValue) {
-    setExcludeCredits(nextValue);
-    loadCosts({ forceRefresh: false, nextExcludeCredits: nextValue });
-    loadInsights({ regions: selectedRegions, nextExcludeCredits: nextValue });
-    loadProducts({ regions: selectedRegions, nextExcludeCredits: nextValue });
-  }
-
-  async function handleReassignProduct(resource, nextProduct) {
-    try {
-      const resp = await reassignResourceProduct({
-        service: resource.service,
-        id: resource.id,
-        product: nextProduct,
-        region: resource.region,
-      });
-      if (resp?.resource) {
-        setResources((prev) =>
-          prev.map((item) =>
-            item.service === resource.service && item.id === resource.id ? resp.resource : item
-          )
-        );
-        setInspectedResource((curr) =>
-          curr && curr.service === resource.service && curr.id === resource.id ? resp.resource : curr
-        );
-      }
-      await loadProducts({ regions: selectedRegions });
-      if (resp?.awsTagWarning) {
-        setBanner({ type: 'info', message: resp.awsTagWarning });
-      }
-    } catch (err) {
-      setBanner({ type: 'error', message: err.message });
-    }
-  }
-
-  async function handleConfirmAction(resource, action) {
-    setActionSubmitting(true);
-    try {
-      await triggerResourceAction({
-        service: resource.service,
-        id: resource.id,
-        action,
-        region: resource.region,
-      });
-      setModalState(null);
-      setBanner({
-        type: 'info',
-        message: `Triggered "${action}" on ${resource.name} (${resource.id}). Streaming live state via SSE...`,
-      });
-    } catch (err) {
-      setBanner({ type: 'error', message: err.message });
-    } finally {
-      setActionSubmitting(false);
-    }
-  }
-
-  async function handleFullSync({ regions = selectedRegions, discoverRegions = false } = {}) {
-    setLoadingResources(true);
-    setRefreshingCosts(true);
-    try {
-      const data = await syncAll({ regions, excludeCredits, discoverRegions });
-      if (data.resources) setResources(data.resources);
-      if (data.costs) setCosts(data.costs);
-      if (data.insights) setInsights(data.insights);
-      if (data.productSummary) setProductSummary(data.productSummary);
-      if (data.db) setDbStatus(data.db);
-      if (data.errors?.length > 0) {
-        setBanner(buildAwsErrorBanner(data.errors, credentials));
-      } else {
-        setBanner((prev) => (prev?.ssoExpired ? null : prev));
-      }
-      pushToast({
-        title: `Synced ${data.resources?.length ?? 0} resources`,
-        detail: `Live Cost Explorer & DB updated (${(data.regionsScanned || regions).join(', ')})`,
-      });
-    } catch (err) {
-      setBanner(
-        SSO_ERROR_RE.test(String(err.message))
-          ? buildAwsErrorBanner([{ service: 'AWS', message: err.message }], credentials)
-          : { type: 'error', message: `Sync failed: ${err.message}` }
-      );
-    } finally {
-      setLoadingResources(false);
-      setRefreshingCosts(false);
-    }
-  }
-
-  async function handleDiscoverRegions() {
-    setDiscoveringRegions(true);
-    try {
-      const resp = await discoverActiveRegions();
-      if (resp.availableRegions?.length) {
-        setAvailableRegions(resp.availableRegions);
-      }
-      const nextRegions = resp.activeRegions?.length ? resp.activeRegions : selectedRegions;
-      setSelectedRegions(nextRegions);
-      setRegionFilter('all');
-      await handleFullSync({ regions: nextRegions });
-    } catch (err) {
-      setBanner({ type: 'error', message: `Region discovery failed: ${err.message}` });
-    } finally {
-      setDiscoveringRegions(false);
-    }
-  }
-
   const availableWorkloads = useMemo(() => {
-    const list = (productSummary?.products || []).map((p) => p.id);
-    return list.length > 0 ? list : ['LeadX', 'Voiz', 'Kollect', 'Extras'];
-  }, [productSummary?.products]);
-
-  async function handleExport(format) {
-    setExporting(true);
-    try {
-      await downloadExport({
-        format,
-        regions: regionFilter !== 'all' ? [regionFilter] : selectedRegions,
-        services: serviceFilter !== 'all' ? [serviceFilter] : [],
-        product: productFilter,
-        search: searchQuery,
-        status: statusFilter,
-      });
-    } catch (err) {
-      setBanner({ type: 'error', message: err.message });
-    } finally {
-      setExporting(false);
+    if (productSummary?.products?.length > 0) {
+      return productSummary.products.map((p) => p.product || p.name).filter(Boolean);
     }
-  }
+    return PRODUCT_ORDER;
+  }, [productSummary]);
+
+  const ssoCommand = banner?.profile
+    ? `aws sso login --profile ${banner.profile}`
+    : 'aws sso login';
 
   return (
-    <div className="min-h-screen text-zinc-100">
-      <HeaderBar
+    <div className="min-h-screen bg-lightPrimary text-navy-700 transition-colors duration-200 dark:bg-navy-900 dark:text-white">
+      {/* Horizon Fixed Sidebar */}
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        activeView={activeView}
+        onChangeView={(view) => {
+          setActiveView(view);
+          setSidebarOpen(false);
+        }}
         demoMode={demoMode}
         credentials={credentials}
-        modeSwitching={modeSwitching}
-        onToggleMode={handleToggleMode}
         sseStatus={sseStatus}
         secondsAgo={secondsAgo}
-        availableRegions={availableRegions}
-        selectedRegions={selectedRegions}
-        onChangeRegions={handleChangeRegions}
-        onDiscoverRegions={handleDiscoverRegions}
-        discoveringRegions={discoveringRegions}
-        dbStatus={dbStatus}
-        accountFilter={accountFilter}
-        onChangeAccountFilter={setAccountFilter}
-        availableEnvs={availableEnvs}
-        refreshing={loadingResources}
-        onRefresh={() => handleFullSync()}
-        exporting={exporting}
-        onExport={handleExport}
-        onOpenCommandPalette={() => setCommandOpen(true)}
-        activeView={activeView}
-        onChangeView={setActiveView}
+        resourceCount={scopedResources.length}
         learningStatus={learningStatus}
-        onJumpToAi={() => {
-          setActiveView('command-center');
-          setTimeout(() => document.getElementById('ai-copilot')?.scrollIntoView({ behavior: 'smooth' }), 60);
-        }}
+        dbStatus={dbStatus}
+        refreshing={refreshing}
+        onRefresh={handleFullSync}
       />
 
-      <main className="mx-auto max-w-[1520px] space-y-5 px-4 py-4 sm:px-6">
-        {banner && (
-          <div
-            className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
-              banner.type === 'error'
-                ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-                : banner.type === 'success'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : banner.type === 'warning'
-                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
-                    : 'border-[#FF9900]/30 bg-[#FF9900]/10 text-[#FF9900]'
-            }`}
-          >
-            <div className="flex min-w-0 flex-1 items-start gap-2.5">
-              {banner.type === 'success' ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              ) : banner.type === 'info' ? (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#FF9900]" />
-              ) : (
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-              )}
-              <div className="min-w-0 flex-1 space-y-2">
-                {banner.title && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-white">{banner.title}</span>
-                    {banner.services?.length > 0 && (
-                      <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                        {banner.services.join(' · ')}
-                      </span>
-                    )}
-                  </div>
-                )}
-                <p className="leading-relaxed">{banner.message}</p>
+      {/* Main Content Shell */}
+      <div className="min-h-screen xl:pl-[280px]">
+        <div className="mx-auto max-w-[1600px] px-4 py-4 sm:px-6">
+          <HeaderBar
+            onOpenSidebar={() => setSidebarOpen(true)}
+            isDark={isDark}
+            onToggleTheme={handleToggleTheme}
+            demoMode={demoMode}
+            credentials={credentials}
+            modeSwitching={modeSwitching}
+            onToggleMode={handleToggleMode}
+            availableRegions={availableRegions}
+            selectedRegions={selectedRegions}
+            onChangeRegions={handleChangeRegions}
+            onDiscoverRegions={handleDiscoverRegions}
+            discoveringRegions={discoveringRegions}
+            accountFilter={accountFilter}
+            onChangeAccountFilter={setAccountFilter}
+            availableEnvs={availableEnvs}
+            refreshing={refreshing}
+            onRefresh={handleFullSync}
+            exporting={exporting}
+            onExport={handleExport}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+            activeView={activeView}
+            onChangeView={setActiveView}
+            events={events}
+          />
+
+          {/* Connection / SSO Alert Banner */}
+          {banner && (
+            <div
+              className={`mt-5 flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${
+                banner.tone === 'rose'
+                  ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'
+                  : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                <div>
+                  <p className="text-xs font-extrabold">
+                    {banner.ssoExpired
+                      ? 'AWS SSO Session Needs Refresh'
+                      : 'AWS Connectivity Notice'}
+                  </p>
+                  <p className="mt-0.5 text-xs opacity-90">{banner.message}</p>
+                  {banner.ssoExpired && (
+                    <div className="mt-2 inline-flex items-center gap-2 rounded-xl bg-navy-900 px-3 py-1.5 font-mono text-[11px] text-amber-200">
+                      <Terminal className="h-3.5 w-3.5 shrink-0" />
+                      <span>{ssoCommand}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 {banner.ssoExpired && (
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(banner.cliCommand);
-                        setCopiedCli(true);
-                        setTimeout(() => setCopiedCli(false), 1800);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#09090B] px-2.5 py-1 font-mono text-[11px] text-zinc-200 transition hover:border-[#FF9900]/60"
-                      title="Copy AWS SSO login command"
-                    >
-                      <Terminal className="h-3 w-3 text-[#FF9900]" />
-                      <span>{banner.cliCommand}</span>
-                      {copiedCli ? (
-                        <Check className="h-3 w-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="h-3 w-3 text-zinc-400" />
-                      )}
-                    </button>
-                    {!demoMode && (
-                      <button
-                        type="button"
-                        disabled={modeSwitching}
-                        onClick={() => handleToggleMode(true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF9900] px-2.5 py-1 text-[11px] font-bold text-[#252F3E] transition hover:bg-[#ffad33] disabled:opacity-50"
-                      >
-                        <FlaskConical className="h-3 w-3" />
-                        <span>Switch to Demo Mode</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={loadingResources}
-                      onClick={() => handleFullSync()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-zinc-500 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${loadingResources ? 'animate-spin' : ''}`} />
-                      <span>Retry</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(ssoCommand).catch(() => {});
+                      setCopiedSsoCmd(true);
+                      setTimeout(() => setCopiedSsoCmd(false), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-navy-700 shadow-sm dark:bg-navy-800 dark:text-white"
+                  >
+                    {copiedSsoCmd ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedSsoCmd ? 'Copied CLI' : 'Copy CLI'}
+                  </button>
                 )}
+                <button
+                  type="button"
+                  onClick={bootstrap}
+                  className="inline-flex items-center gap-1 rounded-xl bg-brand-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-brand-600 dark:bg-brand-400"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </button>
+                {!demoMode && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleMode(true)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 dark:border-white/15 dark:bg-navy-800 dark:text-amber-200"
+                  >
+                    <FlaskConical className="h-3.5 w-3.5" />
+                    Demo Mode
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setBanner(null)}
+                  className="rounded-lg p-1 opacity-70 hover:opacity-100"
+                  aria-label="Dismiss alert"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="rounded p-0.5 opacity-75 hover:opacity-100"
-              aria-label="Dismiss alert"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
+          )}
 
-        {activeView === 'learning-center' ? (
-          <AwsLearningCenter
-            initialStatus={learningStatus}
-            onStatusChange={setLearningStatus}
-          />
-        ) : (
-          <>
-            <ProductPortfolioCards
-              productSummary={productSummary}
-              selectedProduct={productFilter}
-              onSelectProduct={setProductFilter}
-            />
+          {/* Routed Horizon Main Dashboard */}
+          <main className="mt-5 space-y-5 pb-10">
+            {activeView === 'command-center' && (
+              <>
+                <KpiCards
+                  costs={costs}
+                  resources={scopedResources}
+                  selectedRegions={selectedRegions}
+                  refreshingCosts={refreshingCosts}
+                  onForceRefreshCosts={handleForceRefreshCosts}
+                />
 
-            <KpiCards
-              costs={costs}
-              resources={
-                productFilter === 'all'
-                  ? scopedResources
-                  : scopedResources.filter((r) => (r.product || 'Extras') === productFilter)
-              }
-              selectedRegions={selectedRegions}
-              refreshingCosts={refreshingCosts}
-              onForceRefreshCosts={async () => {
-                await Promise.all([
-                  loadCosts({ forceRefresh: true }),
-                  loadInsights({ regions: selectedRegions, forceRefresh: true }),
-                  loadProducts({ regions: selectedRegions, forceRefresh: true }),
-                ]);
-              }}
-            />
+                <ProductPortfolioCards
+                  productSummary={productSummary}
+                  selectedProduct={productFilter}
+                  onSelectProduct={(prod) =>
+                    setProductFilter((prev) => (prev === prod ? 'all' : prod))
+                  }
+                />
 
-            <CostCharts
-              costs={costs}
-              insights={insights}
-              resources={scopedResources}
-              productSummary={productSummary}
-              selectedProduct={productFilter}
-              onSelectProduct={setProductFilter}
-              excludeCredits={excludeCredits}
-              onToggleExcludeCredits={handleToggleExcludeCredits}
-              activeServiceFilter={serviceFilter}
-              onSelectServiceFilter={setServiceFilter}
-            />
+                <CostCharts
+                  costs={costs}
+                  insights={insights}
+                  resources={scopedResources}
+                  productSummary={productSummary}
+                  selectedProduct={productFilter}
+                  onSelectProduct={(prod) =>
+                    setProductFilter((prev) => (prev === prod ? 'all' : prod))
+                  }
+                  excludeCredits={excludeCredits}
+                  onToggleExcludeCredits={handleToggleExcludeCredits}
+                  activeServiceFilter={serviceFilter}
+                  onSelectServiceFilter={(svc) =>
+                    setServiceFilter((prev) => (prev === svc ? 'all' : svc))
+                  }
+                  isDark={isDark}
+                />
 
-            <AiInsightsPanel
-              insights={insights}
-              resources={scopedResources}
-              selectedRegions={selectedRegions}
-              excludeCredits={excludeCredits}
-              onInspectResource={(resource) => setInspectedResource(resource)}
-            />
+                <ResourceTable
+                  resources={scopedResources}
+                  loading={bootstrapping || refreshing}
+                  availableWorkloads={availableWorkloads}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  productFilter={productFilter}
+                  onProductFilterChange={setProductFilter}
+                  serviceFilter={serviceFilter}
+                  onServiceFilterChange={setServiceFilter}
+                  statusFilter={statusFilter}
+                  onStatusFilterChange={setStatusFilter}
+                  regionFilter={regionFilter}
+                  onRegionFilterChange={setRegionFilter}
+                  quickFilter={quickFilter}
+                  onQuickFilterChange={setQuickFilter}
+                  onOpenActionModal={(action, res) =>
+                    setActionModal({ action, resource: res })
+                  }
+                  onInspectResource={setInspectedResource}
+                  onReassignProduct={handleReassignProduct}
+                />
 
-            <ResourceTable
-              resources={scopedResources}
-              loading={loadingResources}
-              availableWorkloads={availableWorkloads}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              productFilter={productFilter}
-              onProductFilterChange={setProductFilter}
-              serviceFilter={serviceFilter}
-              onServiceFilterChange={setServiceFilter}
-              statusFilter={statusFilter}
-              onStatusFilterChange={setStatusFilter}
-              regionFilter={regionFilter}
-              onRegionFilterChange={setRegionFilter}
-              quickFilter={quickFilter}
-              onQuickFilterChange={setQuickFilter}
-              onOpenActionModal={(resource, action) => setModalState({ resource, action })}
-              onInspectResource={(resource) => setInspectedResource(resource)}
-              onReassignProduct={handleReassignProduct}
-            />
+                <AiInsightsPanel
+                  insights={insights}
+                  resources={scopedResources}
+                  selectedRegions={selectedRegions}
+                  excludeCredits={excludeCredits}
+                  onInspectResource={setInspectedResource}
+                />
+              </>
+            )}
 
-            <EventStream events={events} onClear={() => setEvents([])} />
-          </>
-        )}
-      </main>
+            {activeView === 'inventory' && (
+              <>
+                <KpiCards
+                  costs={costs}
+                  resources={scopedResources}
+                  selectedRegions={selectedRegions}
+                  refreshingCosts={refreshingCosts}
+                  onForceRefreshCosts={handleForceRefreshCosts}
+                />
 
-      <CommandPalette
-        open={commandOpen}
-        onClose={() => setCommandOpen(false)}
-        resources={scopedResources}
-        demoMode={demoMode}
-        onInspectResource={(resource) => {
-          setActiveView('command-center');
-          setInspectedResource(resource);
-        }}
-        onFilterService={(svc) => {
-          setActiveView('command-center');
-          setServiceFilter(svc);
-        }}
-        onSelectProduct={(prod) => {
-          setActiveView('command-center');
-          setProductFilter(prod);
-        }}
-        onToggleMode={handleToggleMode}
-        onRefresh={() => handleFullSync()}
-        onExport={handleExport}
-        onJumpToAi={() => {
-          setActiveView('command-center');
-          setTimeout(() => document.getElementById('ai-copilot')?.scrollIntoView({ behavior: 'smooth' }), 60);
-        }}
-        onOpenLearningCenter={() => setActiveView('learning-center')}
-        availableWorkloads={availableWorkloads}
-        groupingMode={productSummary?.groupingMode || 'predixion'}
-      />
+                <ProductPortfolioCards
+                  productSummary={productSummary}
+                  selectedProduct={productFilter}
+                  onSelectProduct={(prod) =>
+                    setProductFilter((prev) => (prev === prod ? 'all' : prod))
+                  }
+                />
 
+                <ResourceTable
+                  resources={scopedResources}
+                  loading={bootstrapping || refreshing}
+                  availableWorkloads={availableWorkloads}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  productFilter={productFilter}
+                  onProductFilterChange={setProductFilter}
+                  serviceFilter={serviceFilter}
+                  onServiceFilterChange={setServiceFilter}
+                  statusFilter={statusFilter}
+                  onStatusFilterChange={setStatusFilter}
+                  regionFilter={regionFilter}
+                  onRegionFilterChange={setRegionFilter}
+                  quickFilter={quickFilter}
+                  onQuickFilterChange={setQuickFilter}
+                  onOpenActionModal={(action, res) =>
+                    setActionModal({ action, resource: res })
+                  }
+                  onInspectResource={setInspectedResource}
+                  onReassignProduct={handleReassignProduct}
+                />
+              </>
+            )}
+
+            {activeView === 'finops' && (
+              <>
+                <KpiCards
+                  costs={costs}
+                  resources={scopedResources}
+                  selectedRegions={selectedRegions}
+                  refreshingCosts={refreshingCosts}
+                  onForceRefreshCosts={handleForceRefreshCosts}
+                />
+
+                <CostCharts
+                  costs={costs}
+                  insights={insights}
+                  resources={scopedResources}
+                  productSummary={productSummary}
+                  selectedProduct={productFilter}
+                  onSelectProduct={(prod) =>
+                    setProductFilter((prev) => (prev === prod ? 'all' : prod))
+                  }
+                  excludeCredits={excludeCredits}
+                  onToggleExcludeCredits={handleToggleExcludeCredits}
+                  activeServiceFilter={serviceFilter}
+                  onSelectServiceFilter={(svc) =>
+                    setServiceFilter((prev) => (prev === svc ? 'all' : svc))
+                  }
+                  isDark={isDark}
+                />
+
+                <AiInsightsPanel
+                  insights={insights}
+                  resources={scopedResources}
+                  selectedRegions={selectedRegions}
+                  excludeCredits={excludeCredits}
+                  onInspectResource={setInspectedResource}
+                />
+              </>
+            )}
+
+            {activeView === 'learning-center' && (
+              <AwsLearningCenter
+                initialStatus={learningStatus}
+                onStatusChange={setLearningStatus}
+              />
+            )}
+
+            {activeView === 'activity' && (
+              <DatabaseActivityPanel
+                dbStatus={dbStatus}
+                events={events}
+                onClearEvents={() => setEvents([])}
+                onRefresh={handleFullSync}
+                refreshing={refreshing}
+              />
+            )}
+          </main>
+        </div>
+      </div>
+
+      {/* Resource Slide-Over Drawer */}
       <ResourceDrawer
         resource={inspectedResource}
         demoMode={demoMode}
         events={events}
         availableWorkloads={availableWorkloads}
         onClose={() => setInspectedResource(null)}
-        onOpenActionModal={(resource, action) => setModalState({ resource, action })}
+        onOpenActionModal={(action, res) =>
+          setActionModal({ action, resource: res })
+        }
         onReassignProduct={handleReassignProduct}
       />
 
+      {/* EC2 Action Confirmation Modal */}
       <ActionModal
-        modalState={modalState}
+        modalState={actionModal}
         demoMode={demoMode}
         submitting={actionSubmitting}
-        onClose={() => setModalState(null)}
+        onClose={() => setActionModal(null)}
         onConfirm={handleConfirmAction}
       />
 
+      {/* Ctrl+K Command Palette */}
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        resources={scopedResources}
+        demoMode={demoMode}
+        onInspectResource={setInspectedResource}
+        onFilterService={(svc) => {
+          setServiceFilter(svc);
+          if (activeView !== 'command-center' && activeView !== 'inventory') {
+            setActiveView('inventory');
+          }
+        }}
+        onToggleMode={() => handleToggleMode(!demoMode)}
+        onRefresh={handleFullSync}
+        onExport={handleExport}
+        onJumpToAi={() => {
+          setActiveView('finops');
+          setTimeout(() => {
+            document
+              .getElementById('ai-copilot')
+              ?.scrollIntoView({ behavior: 'smooth' });
+          }, 80);
+        }}
+        onOpenLearningCenter={() => setActiveView('learning-center')}
+        onSelectProduct={(prod) => {
+          setProductFilter(prod);
+          if (activeView !== 'command-center' && activeView !== 'inventory') {
+            setActiveView('inventory');
+          }
+        }}
+        availableWorkloads={availableWorkloads}
+        groupingMode={
+          productSummary?.groupingMode || (demoMode ? 'predixion' : 'workload')
+        }
+      />
+
+      {/* Toast Notifications */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
-          {toasts.map((t) => (
+        <div className="fixed bottom-5 right-5 z-[80] flex max-w-sm flex-col gap-2">
+          {toasts.map((toast) => (
             <div
-              key={t.id}
-              className="cp-card flex items-start justify-between gap-2 rounded-xl border-emerald-500/40 px-3.5 py-2.5 text-xs shadow-2xl"
+              key={toast.id}
+              className={`hz-card flex items-center gap-2.5 border px-4 py-3 text-xs font-bold ${
+                toast.tone === 'error'
+                  ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-navy-800 dark:text-rose-300'
+                  : toast.tone === 'success'
+                    ? 'border-emerald-200 bg-white text-navy-700 dark:border-emerald-500/30 dark:bg-navy-800 dark:text-white'
+                    : 'border-slate-200 bg-white text-navy-700 dark:border-white/10 dark:bg-navy-800 dark:text-white'
+              }`}
             >
-              <div>
-                <div className="font-semibold text-emerald-400">{t.title}</div>
-                <div className="mt-0.5 font-mono text-[11px] text-zinc-400">{t.detail}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
-                className="text-zinc-400 hover:text-zinc-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              {toast.tone === 'error' ? (
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-500" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+              )}
+              <span className="flex-1">{toast.message}</span>
             </div>
           ))}
         </div>

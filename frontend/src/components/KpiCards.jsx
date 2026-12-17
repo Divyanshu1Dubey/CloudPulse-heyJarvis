@@ -5,11 +5,10 @@ import {
   Server,
   Flame,
   RefreshCw,
-  DatabaseZap,
-  ArrowUpRight,
-  ArrowDownRight,
   CalendarClock,
   AlertTriangle,
+  Wallet,
+  Gauge,
 } from 'lucide-react';
 
 function formatUsd(value) {
@@ -26,36 +25,7 @@ function formatUsd(value) {
 function formatCacheTtl(cache) {
   if (!cache) return 'TTL 60m';
   const mins = Math.ceil((cache.remainingSeconds || 0) / 60);
-  return cache.hit ? `Cache HIT · ${mins}m` : `Fresh · ${mins}m`;
-}
-
-function MiniSparkline({ points }) {
-  if (!points || points.length < 2) return null;
-  const max = Math.max(...points, 1);
-  const min = Math.min(...points, 0);
-  const range = Math.max(0.01, max - min);
-  const w = 96;
-  const h = 28;
-  const coords = points
-    .map((v, idx) => {
-      const x = (idx / (points.length - 1)) * w;
-      const y = h - ((v - min) / range) * (h - 4) - 2;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-
-  return (
-    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="overflow-visible">
-      <polyline
-        fill="none"
-        stroke="#FF9900"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        points={coords}
-      />
-    </svg>
-  );
+  return cache.hit ? `Cache · ${mins}m` : `Fresh · ${mins}m`;
 }
 
 const SERVICE_SHORT_LABELS = {
@@ -86,10 +56,10 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
   const remainingForecast =
     costs?.remainingForecast ?? Number(Math.max(0, forecastedTotal - mtdTotal).toFixed(2));
   const budgetUsd = costs?.budgetUsd ?? Math.max(500, Math.ceil((forecastedTotal * 1.15) / 100) * 100);
-  const budgetLabel =
+  const budgetName =
     costs?.budgetSource === 'aws-budgets' && costs?.budgetName
-      ? `${costs.budgetName} ${formatUsd(budgetUsd)}`
-      : `Budget Target ${formatUsd(budgetUsd)}`;
+      ? costs.budgetName
+      : 'Monthly Target';
   const dailyAvg = costs?.dailyAverage ?? 0;
   const topService = costs?.serviceBreakdown?.[0];
   const daysElapsed = costs?.daysElapsed ?? 1;
@@ -97,7 +67,6 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
   const daysRemaining = Math.max(0, daysInMonth - daysElapsed);
 
   const dailySpend = costs?.dailySpend || [];
-  const sparkPoints = dailySpend.slice(-14).map((d) => Number(d.total || 0));
   const latestDay = dailySpend.length >= 1 ? dailySpend[dailySpend.length - 1]?.total ?? 0 : 0;
   const prevDay = dailySpend.length >= 2 ? dailySpend[dailySpend.length - 2]?.total ?? 0 : 0;
   const dayDeltaPct = prevDay > 0 ? Math.round(((latestDay - prevDay) / prevDay) * 100) : 0;
@@ -132,234 +101,206 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
 
   const forecastSourceLabel =
     costs?.forecastSource === 'aws-cost-explorer'
-      ? 'Cost Explorer Forecast'
+      ? 'Cost Explorer'
       : costs?.forecastSource === 'recent-burn-projection'
-        ? `Recent Burn (~$${Number(costs?.recentBurnRate || 0).toFixed(2)}/d)`
+        ? `Burn ~$${Number(costs?.recentBurnRate || 0).toFixed(2)}/d`
         : costs?.forecastSource === 'run-rate-fallback'
-          ? 'Run-Rate Projection'
-          : 'Simulated Trajectory';
+          ? 'Run-Rate'
+          : 'Simulated';
 
   return (
-    <div className="space-y-3">
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {/* 1. Used Till Date (MTD Spend) */}
-        <div className="cp-card rounded-2xl p-5 shadow-sm transition hover:border-[#FF9900]/40">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-                Used Till Date (MTD)
+    <div className="space-y-4">
+      {/* Horizon Mini-Statistics 6-Widget Grid */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+        {/* 1. Used Till Date (MTD) */}
+        <div className="hz-card flex items-center justify-between gap-3 p-4 transition hover:-translate-y-0.5">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-lightPrimary text-brand-500 dark:bg-navy-700 dark:text-white">
+              <DollarSign className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-slate-500 dark:text-navy-200">
+                MTD Spend
               </p>
-              <div className="mt-2 flex flex-wrap items-baseline gap-2">
-                <p className="font-mono text-2xl font-bold tracking-tight tabular-nums">
-                  {formatUsd(mtdTotal)}
-                </p>
+              <h3 className="font-mono text-xl font-bold text-navy-700 tabular-nums dark:text-white">
+                {formatUsd(mtdTotal)}
+              </h3>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
+                <span className="font-mono text-slate-400 dark:text-navy-200">
+                  {formatUsd(dailyAvg)}/d
+                </span>
                 {dailySpend.length >= 2 && prevDay > 0 && (
                   <span
-                    className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                      dayDeltaPct <= 0
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-amber-500/15 text-amber-400'
+                    className={`font-mono font-bold ${
+                      dayDeltaPct <= 0 ? 'text-emerald-500' : 'text-amber-500'
                     }`}
                   >
-                    {dayDeltaPct <= 0 ? (
-                      <ArrowDownRight className="h-3 w-3" />
-                    ) : (
-                      <ArrowUpRight className="h-3 w-3" />
-                    )}
-                    {Math.abs(dayDeltaPct)}% DoD
+                    {dayDeltaPct > 0 ? `+${dayDeltaPct}%` : `${dayDeltaPct}%`}
                   </span>
                 )}
               </div>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FF9900]/15 text-[#FF9900] ring-1 ring-[#FF9900]/30">
-              <DollarSign className="h-5 w-5" />
-            </div>
           </div>
+          <button
+            type="button"
+            onClick={onForceRefreshCosts}
+            disabled={refreshingCosts}
+            title={`Refresh Cost Explorer (${formatCacheTtl(costs?.cache)})`}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-lightPrimary text-slate-500 transition hover:bg-brand-500 hover:text-white disabled:opacity-50 dark:bg-navy-700 dark:text-navy-200 dark:hover:bg-brand-400"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshingCosts ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
 
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <span className="font-mono text-[11px] text-[var(--cp-muted)] tabular-nums">
-              Avg {formatUsd(dailyAvg)}/day · Day {daysElapsed}/{daysInMonth}
-            </span>
-            <MiniSparkline points={sparkPoints} />
+        {/* 2. Forecasted EOM */}
+        <div className="hz-card flex items-center gap-3.5 p-4 transition hover:-translate-y-0.5">
+          <div
+            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${
+              overBudget
+                ? 'bg-rose-500/15 text-rose-500'
+                : 'bg-lightPrimary text-brand-500 dark:bg-navy-700 dark:text-cyan-400'
+            }`}
+          >
+            {overBudget ? <AlertTriangle className="h-5 w-5" /> : <TrendingUp className="h-5 w-5" />}
           </div>
-
-          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--cp-border)] pt-2.5 text-xs">
-            <span className="text-[11px] text-[var(--cp-muted)]">
-              {costs?.excludeCredits !== false ? 'Gross Usage' : 'Net After Credits'}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <span className="cp-subcard inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[10px]">
-                <DatabaseZap className="h-3 w-3 text-[#FF9900]" />
-                {formatCacheTtl(costs?.cache)}
-              </span>
-              <button
-                type="button"
-                onClick={onForceRefreshCosts}
-                disabled={refreshingCosts}
-                title="Bypass cache and refresh Cost Explorer & AWS Budgets"
-                className="rounded-md p-1 text-[var(--cp-muted)] transition hover:bg-zinc-800/60 hover:text-[#FF9900] disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshingCosts ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-slate-500 dark:text-navy-200">
+              Forecasted EOM
+            </p>
+            <h3 className="font-mono text-xl font-bold text-navy-700 tabular-nums dark:text-white">
+              {formatUsd(forecastedTotal)}
+            </h3>
+            <p className="mt-0.5 truncate font-mono text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
+              +{formatUsd(remainingForecast)} · {forecastSourceLabel}
+            </p>
           </div>
         </div>
 
-        {/* 2. Forecasted EOM & Future Spend */}
-        <div className="cp-card rounded-2xl p-5 shadow-sm transition hover:border-[#FF9900]/40">
-          <div className="flex items-start justify-between">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-                Forecasted EOM Spend
-              </p>
-              <p className="mt-2 font-mono text-2xl font-bold tracking-tight tabular-nums">
-                {formatUsd(forecastedTotal)}
-              </p>
-            </div>
-            <div
-              className={`flex h-10 w-10 items-center justify-center rounded-xl ring-1 ${
-                overBudget
-                  ? 'bg-rose-500/15 text-rose-400 ring-rose-500/30'
-                  : 'bg-cyan-500/15 text-cyan-400 ring-cyan-500/30'
-              }`}
-            >
-              {overBudget ? <AlertTriangle className="h-5 w-5" /> : <TrendingUp className="h-5 w-5" />}
-            </div>
+        {/* 3. AWS Budget */}
+        <div className="hz-card flex items-center gap-3.5 p-4 transition hover:-translate-y-0.5">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-lightPrimary text-brand-500 dark:bg-navy-700 dark:text-brand-300">
+            <Wallet className="h-5 w-5" />
           </div>
-
-          <div className="mt-3 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--cp-muted)]">
-              <span className="truncate" title={budgetLabel}>{budgetLabel}</span>
-              <span className={`shrink-0 ${overBudget ? 'font-semibold text-rose-400' : 'text-cyan-400'}`}>
-                {budgetUtilizationPct}% paced
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-medium text-slate-500 dark:text-navy-200" title={budgetName}>
+              {budgetName}
+            </p>
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="font-mono text-xl font-bold text-navy-700 tabular-nums dark:text-white">
+                {formatUsd(budgetUsd)}
+              </h3>
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  overBudget ? 'text-rose-500' : 'text-emerald-500'
+                }`}
+              >
+                {budgetUtilizationPct}%
               </span>
             </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-navy-700">
               <div
                 className={`h-full rounded-full transition-all ${
-                  overBudget
-                    ? 'bg-rose-500'
-                    : 'bg-gradient-to-r from-[#FF9900] via-amber-400 to-cyan-400'
+                  overBudget ? 'bg-rose-500' : 'bg-brand-500 dark:bg-brand-400'
                 }`}
                 style={{ width: `${budgetUtilizationPct}%` }}
               />
             </div>
           </div>
+        </div>
 
-          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--cp-border)] pt-2.5 text-xs">
-            <span className="truncate text-[11px] text-[var(--cp-muted)]">{forecastSourceLabel}</span>
-            <span className="shrink-0 rounded-md bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] text-cyan-400 tabular-nums">
-              +{formatUsd(remainingForecast)} ({daysRemaining}d left)
-            </span>
+        {/* 4. Active Fleet */}
+        <div className="hz-card flex items-center gap-3.5 p-4 transition hover:-translate-y-0.5">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-500 dark:bg-navy-700 dark:text-emerald-400">
+            <Server className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-slate-500 dark:text-navy-200">
+              Active Fleet
+            </p>
+            <h3 className="font-mono text-xl font-bold text-navy-700 tabular-nums dark:text-white">
+              {activeCount}
+              <span className="ml-1 text-sm font-medium text-slate-400 dark:text-navy-200">
+                / {totalResources}
+              </span>
+            </h3>
+            <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-navy-200">
+              {stoppedCount} stopped · {selectedRegions.length} region{selectedRegions.length === 1 ? '' : 's'}
+            </p>
           </div>
         </div>
 
-        {/* 3. Active Services & Instances */}
-        <div className="cp-card rounded-2xl p-5 shadow-sm transition hover:border-[#FF9900]/40">
-          <div className="flex items-start justify-between">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-                Active Services &amp; Fleet
-              </p>
-              <div className="mt-2 flex items-baseline gap-2.5">
-                <p className="font-mono text-2xl font-bold tracking-tight tabular-nums">
-                  {activeCount}
-                  <span className="ml-1 text-sm font-normal text-[var(--cp-muted)]">
-                    / {totalResources}
-                  </span>
-                </p>
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-400">
-                  {costs?.serviceBreakdown?.length || serviceCountEntries.length} Billed Services
-                </span>
-              </div>
-            </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-              <Server className="h-5 w-5" />
-            </div>
+        {/* 5. Top Cost Driver */}
+        <div className="hz-card flex items-center gap-3.5 p-4 transition hover:-translate-y-0.5">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-aws-orange dark:bg-navy-700">
+            <Flame className="h-5 w-5" />
           </div>
-
-          <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px]">
-            {serviceCountEntries.slice(0, 7).map(([svc, count]) => (
-              <span key={svc} className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-zinc-200">
-                {count} {SERVICE_SHORT_LABELS[svc] || svc.toUpperCase()}
-              </span>
-            ))}
-            {serviceCountEntries.length > 7 && (
-              <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
-                +{serviceCountEntries.length - 7} more
-              </span>
-            )}
-          </div>
-
-          <div className="mt-3 flex items-center justify-between border-t border-[var(--cp-border)] pt-2.5 text-xs">
-            <span className="text-emerald-400">{activeCount} running / active</span>
-            <span className="text-[var(--cp-muted)]">
-              {stoppedCount} stopped · {selectedRegions.length} region
-              {selectedRegions.length === 1 ? '' : 's'}
-            </span>
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-slate-500 dark:text-navy-200">
+              Top Cost Driver
+            </p>
+            <h3
+              className="truncate text-base font-bold text-navy-700 dark:text-white"
+              title={topService?.service}
+            >
+              {topService ? topService.service : '—'}
+            </h3>
+            <p className="mt-0.5 font-mono text-[11px] font-semibold text-aws-orange tabular-nums">
+              {topService ? `${formatUsd(topService.cost)} (${topService.sharePercent}%)` : '$0.00'}
+            </p>
           </div>
         </div>
 
-        {/* 4. Top Cost Driver & Hourly Burn */}
-        <div className="cp-card rounded-2xl p-5 shadow-sm transition hover:border-[#FF9900]/40">
-          <div className="flex items-start justify-between">
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-                Top Cost Driver
-              </p>
-              <p className="mt-2 truncate text-xl font-bold tracking-tight" title={topService?.service}>
-                {topService ? topService.service : '—'}
-              </p>
-            </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-[#FF9900] ring-1 ring-[#FF9900]/30">
-              <Flame className="h-5 w-5" />
-            </div>
+        {/* 6. Est. Fleet Run-Rate */}
+        <div className="hz-card flex items-center gap-3.5 p-4 transition hover:-translate-y-0.5">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-brandLinear to-brand-500 text-white shadow-sm">
+            <Gauge className="h-5 w-5" />
           </div>
-
-          <div className="mt-3 flex items-center gap-2">
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800">
-              <div
-                className="h-full rounded-full bg-[#FF9900] transition-all"
-                style={{ width: `${Math.min(100, topService?.sharePercent ?? 0)}%` }}
-              />
-            </div>
-            <span className="font-mono text-[10px] text-[#FF9900] tabular-nums">
-              {topService ? `${topService.sharePercent}%` : '0%'}
-            </span>
-          </div>
-
-          <div className="mt-3 flex items-center justify-between border-t border-[var(--cp-border)] pt-2.5 text-xs">
-            <span className="font-mono tabular-nums">
-              {topService ? formatUsd(topService.cost) : '$0.00'} MTD
-            </span>
-            <span className="font-mono text-[11px] text-[var(--cp-muted)] tabular-nums">
-              Live burn ~${activeHourlyRunRate.toFixed(2)}/hr
-            </span>
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-slate-500 dark:text-navy-200">
+              Est. Fleet Rate
+            </p>
+            <h3 className="font-mono text-xl font-bold text-navy-700 tabular-nums dark:text-white">
+              ${activeMonthlyEst.toFixed(2)}
+              <span className="text-xs font-medium text-slate-400">/mo</span>
+            </h3>
+            <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-navy-200 tabular-nums">
+              ~${activeHourlyRunRate.toFixed(2)}/hr · {costs?.serviceBreakdown?.length || serviceCountEntries.length} billed svcs
+            </p>
           </div>
         </div>
       </section>
 
-      {/* Used Till Date vs Future Projected Summary Strip */}
-      <div className="cp-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs">
-        <div className="flex items-center gap-2">
-          <CalendarClock className="h-4 w-4 text-[#FF9900]" />
-          <span className="font-semibold">Usage &amp; Future Outlook:</span>
-          <span className="text-[var(--cp-muted)]">
-            Used <span className="font-mono font-semibold text-[var(--cp-text)]">{formatUsd(mtdTotal)}</span>{' '}
-            over {daysElapsed}d ({costs?.periodStart} → today) · Projected{' '}
-            <span className="font-mono font-semibold text-cyan-400">
-              +{formatUsd(remainingForecast)}
-            </span>{' '}
-            for remaining {daysRemaining}d →{' '}
-            <span className="font-mono font-semibold text-[#FF9900]">
-              {formatUsd(forecastedTotal)}
-            </span>{' '}
-            EOM
+      {/* Horizon Summary & Service Chips Strip */}
+      <div className="hz-card flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <CalendarClock className="h-4 w-4 shrink-0 text-brand-500 dark:text-brand-300" />
+          <span className="font-bold text-navy-700 dark:text-white">
+            {costs?.excludeCredits !== false ? 'Gross Usage' : 'Net After Credits'}:
+          </span>
+          <span className="text-slate-500 dark:text-navy-200">
+            <strong className="font-mono text-navy-700 dark:text-white">{formatUsd(mtdTotal)}</strong> over{' '}
+            {daysElapsed}/{daysInMonth}d ({costs?.periodStart} → today, {daysRemaining}d left)
+          </span>
+          <span className="rounded-full bg-lightPrimary px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600 dark:bg-navy-700 dark:text-navy-100">
+            {formatCacheTtl(costs?.cache)}
           </span>
         </div>
-        <span className="font-mono text-[11px] text-[var(--cp-muted)]">
-          Est. active fleet run-rate: ${activeMonthlyEst.toFixed(2)}/mo
-        </span>
+
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+          {serviceCountEntries.slice(0, 8).map(([svc, count]) => (
+            <span
+              key={svc}
+              className="rounded-lg bg-lightPrimary px-2 py-0.5 font-semibold text-navy-700 dark:bg-navy-700 dark:text-navy-100"
+            >
+              {count} {SERVICE_SHORT_LABELS[svc] || svc.toUpperCase()}
+            </span>
+          ))}
+          {serviceCountEntries.length > 8 && (
+            <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-slate-500 dark:bg-navy-900 dark:text-navy-200">
+              +{serviceCountEntries.length - 8} more
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );

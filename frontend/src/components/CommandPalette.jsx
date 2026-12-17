@@ -1,31 +1,23 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
+  BookOpen,
+  Download,
+  Layers,
+  RefreshCw,
   Search,
   Server,
-  HardDrive,
-  Database,
-  Zap,
-  Download,
-  RefreshCw,
-  FlaskConical,
-  ShieldCheck,
   Sparkles,
-  GraduationCap,
+  ToggleLeft,
   X,
-  ArrowRight,
 } from 'lucide-react';
-
-const SERVICE_ICONS = {
-  ec2: Server,
-  s3: HardDrive,
-  rds: Database,
-  lambda: Zap,
-};
+import { StatusBadge, SERVICE_META } from './ResourceTable.jsx';
+import { getWorkloadTheme } from './ProductPortfolioCards.jsx';
 
 export default function CommandPalette({
   open,
   onClose,
-  resources,
+  resources = [],
   demoMode,
   onInspectResource,
   onFilterService,
@@ -39,254 +31,303 @@ export default function CommandPalette({
   groupingMode = 'predixion',
 }) {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
 
   useEffect(() => {
-    if (!open) return;
-    setQuery('');
-    const t = setTimeout(() => inputRef.current?.focus(), 30);
-    function onKeyDown(e) {
-      if (e.key === 'Escape') onClose();
+    if (open) {
+      setQuery('');
+      setActiveIndex(0);
+      setTimeout(() => inputRef.current?.focus(), 20);
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open, onClose]);
+  }, [open]);
 
-  const quickCommands = useMemo(
-    () => [
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = [];
+
+    const commands = [
       {
-        id: 'cmd-learning',
-        label: 'Open AWS Learning Center (Search & AWS-Only LLM Tutor)',
-        hint: 'Search AWS concepts & ask doubts powered by .env LLM API key',
-        icon: GraduationCap,
-        run: () => onOpenLearningCenter?.(),
+        id: 'cmd-sync',
+        group: 'Quick Actions',
+        label: demoMode ? 'Refresh Demo Simulation State' : 'Sync Live AWS Fleet & Costs',
+        subtitle: 'Runs full discovery, AWS Cost Explorer & Budgets sync',
+        icon: RefreshCw,
+        run: () => onRefresh?.(),
+      },
+      {
+        id: 'cmd-mode',
+        group: 'Quick Actions',
+        label: demoMode ? 'Switch to Live AWS Mode' : 'Switch to Demo Simulation Mode',
+        subtitle: demoMode ? 'Connect via local AWS credentials/SSO' : 'Explore sample multi-product topology',
+        icon: ToggleLeft,
+        run: () => onToggleMode?.(),
       },
       {
         id: 'cmd-ai',
-        label: 'Open AI FinOps Predictor & Copilot',
-        hint: 'Ask about forecasts, anomalies, or savings',
+        group: 'Quick Actions',
+        label: 'Open AI FinOps Copilot',
+        subtitle: 'Ask optimization & cloud spend questions',
         icon: Sparkles,
         run: () => onJumpToAi?.(),
       },
       {
-        id: 'cmd-refresh',
-        label: 'Sync Live AWS Inventory',
-        hint: 'Refresh resources across active regions',
-        icon: RefreshCw,
-        run: () => onRefresh(),
-      },
-      {
-        id: 'cmd-mode',
-        label: demoMode ? 'Switch to Live AWS Mode' : 'Switch to Demo Mode',
-        hint: demoMode ? 'Connect using local AWS SDK chain' : 'Preview simulated dataset',
-        icon: demoMode ? ShieldCheck : FlaskConical,
-        run: () => onToggleMode(!demoMode),
+        id: 'cmd-learn',
+        group: 'Quick Actions',
+        label: 'Open AWS Cloud Learning Center',
+        subtitle: 'Browse offline AWS guides & ask gated LLM doubts',
+        icon: BookOpen,
+        run: () => onOpenLearningCenter?.(),
       },
       {
         id: 'cmd-csv',
-        label: 'Export Filtered Inventory as CSV',
-        hint: 'Download RFC 4180 CSV + cost summary',
+        group: 'Quick Actions',
+        label: 'Export Fleet Inventory as CSV',
+        subtitle: 'Download spreadsheet report of current resources',
         icon: Download,
-        run: () => onExport('csv'),
+        run: () => onExport?.('csv'),
       },
       {
         id: 'cmd-json',
-        label: 'Export Filtered Inventory as JSON',
-        hint: 'Download full JSON snapshot',
+        group: 'Quick Actions',
+        label: 'Export Telemetry Snapshot as JSON',
+        subtitle: 'Download structured cost + inventory JSON payload',
         icon: Download,
-        run: () => onExport('json'),
+        run: () => onExport?.('json'),
       },
-    ],
-    [demoMode, onJumpToAi, onOpenLearningCenter, onRefresh, onToggleMode, onExport]
-  );
+    ];
 
-  const matchingResources = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = q
-      ? resources.filter((r) => {
-          const tagMatch = Object.entries(r.tags || {}).some(
-            ([k, v]) => `${k}=${v}`.toLowerCase().includes(q)
-          );
-          return (
-            String(r.name || '').toLowerCase().includes(q) ||
-            String(r.id || '').toLowerCase().includes(q) ||
-            String(r.service || '').toLowerCase().includes(q) ||
-            String(r.product || '').toLowerCase().includes(q) ||
-            String(r.region || '').toLowerCase().includes(q) ||
-            String(r.type || '').toLowerCase().includes(q) ||
-            tagMatch
-          );
-        })
-      : resources;
-    return list.slice(0, 8);
-  }, [resources, query]);
+    for (const cmd of commands) {
+      if (!q || cmd.label.toLowerCase().includes(q) || cmd.subtitle.toLowerCase().includes(q)) {
+        list.push(cmd);
+      }
+    }
 
-  const matchingCommands = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return quickCommands;
-    return quickCommands.filter(
-      (c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)
-    );
-  }, [quickCommands, query]);
+    const workloads =
+      Array.isArray(availableWorkloads) && availableWorkloads.length > 0
+        ? availableWorkloads
+        : ['LeadX', 'Voiz', 'Kollect', 'Extras'];
+
+    for (const wl of workloads) {
+      const label =
+        groupingMode === 'workload'
+          ? `Filter Workload: ${wl}`
+          : `Filter Product: ${wl}`;
+      if (!q || wl.toLowerCase().includes(q) || label.toLowerCase().includes(q)) {
+        const theme = getWorkloadTheme(wl);
+        list.push({
+          id: `wl-${wl}`,
+          group: groupingMode === 'workload' ? 'Workloads' : 'Products',
+          label: wl,
+          subtitle: 'Filter inventory & cost charts',
+          dotColor: theme.hex || '#422AFB',
+          icon: Layers,
+          run: () => onSelectProduct?.(wl),
+        });
+      }
+    }
+
+    const svcSet = new Set();
+    for (const r of resources) {
+      if (r.service) svcSet.add(String(r.service).toLowerCase());
+    }
+    for (const svc of Array.from(svcSet).sort()) {
+      const meta = SERVICE_META[svc] || { label: svc.toUpperCase(), icon: Server };
+      if (!q || svc.includes(q) || meta.label.toLowerCase().includes(q)) {
+        list.push({
+          id: `svc-${svc}`,
+          group: 'AWS Services',
+          label: meta.label,
+          subtitle: `Filter table to ${svc.toUpperCase()} resources`,
+          icon: meta.icon || Server,
+          run: () => onFilterService?.(svc),
+        });
+      }
+    }
+
+    const matchedResources = resources
+      .filter((r) => {
+        if (!q) return true;
+        return [r.name, r.id, r.service, r.region, r.product, r.workload, r.privateIp, r.publicIp]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      })
+      .slice(0, q ? 12 : 6);
+
+    for (const r of matchedResources) {
+      const svcKey = String(r.service || '').toLowerCase();
+      const meta = SERVICE_META[svcKey] || { shortLabel: svcKey.toUpperCase(), icon: Server };
+      list.push({
+        id: `res-${r.id}`,
+        group: 'Resources',
+        label: r.name || r.id,
+        subtitle: `${meta.shortLabel} · ${r.region || 'global'} · ${r.id}`,
+        status: r.status,
+        icon: meta.icon || Server,
+        run: () => onInspectResource?.(r),
+      });
+    }
+
+    return list;
+  }, [
+    query,
+    demoMode,
+    resources,
+    availableWorkloads,
+    groupingMode,
+    onRefresh,
+    onToggleMode,
+    onJumpToAi,
+    onOpenLearningCenter,
+    onExport,
+    onSelectProduct,
+    onFilterService,
+    onInspectResource,
+  ]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose?.();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIndex((prev) => (items.length ? (prev + 1) % items.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIndex((prev) =>
+          items.length ? (prev - 1 + items.length) % items.length : 0
+        );
+      } else if (e.key === 'Enter' && items[activeIndex]) {
+        e.preventDefault();
+        items[activeIndex].run();
+        onClose?.();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [open, items, activeIndex, onClose]);
 
   if (!open) return null;
 
+  let currentGroup = null;
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 px-4 pt-20 backdrop-blur-sm"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[12vh]">
       <div
-        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] text-zinc-100 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-3 border-b border-zinc-800 px-4 py-3">
-          <Search className="h-4 w-4 text-[#FF9900]" />
+        className="fixed inset-0 bg-navy-900/60 backdrop-blur-sm"
+        onClick={onClose}
+      />
+
+      <div className="hz-card relative z-10 w-full max-w-xl overflow-hidden">
+        <div className="flex items-center gap-3 border-b border-slate-200/80 px-4 py-3.5 dark:border-white/10">
+          <Search className="h-4 w-4 shrink-0 text-brand-500 dark:text-brand-300" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to Instance ID, resource name, tag (Environment=prod), or command..."
-            className="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
+            placeholder="Jump to a resource, workload, AWS service, or command..."
+            className="w-full bg-transparent text-sm font-medium text-navy-700 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-navy-200"
           />
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            className="rounded-lg p-1 text-slate-400 hover:bg-lightPrimary hover:text-navy-700 dark:hover:bg-navy-700 dark:hover:text-white"
+            aria-label="Close command palette"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[420px] overflow-y-auto p-2 text-xs">
-          {matchingCommands.length > 0 && (
-            <div className="mb-3">
-              <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Quick Commands
-              </div>
-              <div className="space-y-0.5">
-                {matchingCommands.map((cmd) => {
-                  const Icon = cmd.icon;
-                  return (
-                    <button
-                      key={cmd.id}
-                      type="button"
-                      onClick={() => {
-                        cmd.run();
-                        onClose();
-                      }}
-                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left transition hover:bg-zinc-800/80"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <Icon className="h-4 w-4 text-[#FF9900]" />
-                        <div>
-                          <div className="font-medium text-zinc-100">{cmd.label}</div>
-                          <div className="text-[11px] text-zinc-500">{cmd.hint}</div>
-                        </div>
-                      </div>
-                      <ArrowRight className="h-3.5 w-3.5 text-zinc-500" />
-                    </button>
-                  );
-                })}
-              </div>
+        <div className="max-h-[420px] overflow-y-auto p-2.5">
+          {items.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500 dark:text-navy-200">
+              No matching commands, services, or AWS resources found.
             </div>
-          )}
+          ) : (
+            items.map((item, idx) => {
+              const Icon = item.icon || Server;
+              const isSelected = idx === activeIndex;
+              const showGroup = item.group !== currentGroup;
+              currentGroup = item.group;
 
-          {!query && (
-            <div className="mb-3 space-y-2.5">
-              {onSelectProduct && (
-                <div>
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                    {groupingMode === 'workload' ? 'Focus by AWS Workload' : 'Focus by Predixion AI Product'}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 px-2.5">
-                    {[{ id: 'all', label: groupingMode === 'workload' ? 'All Workloads' : 'All Products' }, ...availableWorkloads.map((id) => ({ id, label: id }))].map((prod) => (
-                      <button
-                        key={prod.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectProduct(prod.id);
-                          onClose();
-                        }}
-                        className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-zinc-300 transition hover:border-[#FF9900]/50 hover:text-[#FF9900]"
+              return (
+                <div key={item.id}>
+                  {showGroup && (
+                    <div className="px-2.5 pb-1 pt-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-navy-200">
+                      {item.group}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => {
+                      item.run();
+                      onClose?.();
+                    }}
+                    className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition ${
+                      isSelected
+                        ? 'bg-brand-500 text-white shadow-sm dark:bg-brand-400'
+                        : 'text-navy-700 hover:bg-lightPrimary dark:text-white dark:hover:bg-navy-700'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                          isSelected
+                            ? 'bg-white/20 text-white'
+                            : 'bg-lightPrimary text-brand-500 dark:bg-navy-900 dark:text-brand-300'
+                        }`}
                       >
-                        {prod.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                  Filter Inventory by Service
-                </div>
-                <div className="flex flex-wrap gap-1.5 px-2.5">
-                  {['all', 'ec2', 'ecs', 'rds', 's3', 'lambda', 'elb', 'nat', 'elasticache', 'sagemaker', 'secretsmanager', 'kms'].map((svc) => (
-                    <button
-                      key={svc}
-                      type="button"
-                      onClick={() => {
-                        onFilterService(svc);
-                        onClose();
-                      }}
-                      className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] uppercase text-zinc-300 transition hover:border-[#FF9900]/50 hover:text-[#FF9900]"
-                    >
-                      {svc === 'all' ? 'All Services' : svc}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div>
-            <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-              Resources ({matchingResources.length})
-            </div>
-            {matchingResources.length === 0 ? (
-              <div className="px-3 py-6 text-center text-zinc-500">No matching AWS resources.</div>
-            ) : (
-              <div className="space-y-0.5">
-                {matchingResources.map((res) => {
-                  const Icon = SERVICE_ICONS[res.service] || Server;
-                  return (
-                    <button
-                      key={`${res.service}:${res.region}:${res.id}`}
-                      type="button"
-                      onClick={() => {
-                        onInspectResource(res);
-                        onClose();
-                      }}
-                      className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition hover:bg-zinc-800/80"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <Icon className="h-4 w-4 shrink-0 text-zinc-400" />
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-zinc-100">{res.name}</div>
-                          <div className="truncate font-mono text-[11px] text-zinc-500">
-                            {res.id} · {res.type}
-                          </div>
+                        {item.dotColor ? (
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: item.dotColor }}
+                          />
+                        ) : (
+                          <Icon className="h-4 w-4" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold">{item.label}</div>
+                        <div
+                          className={`truncate text-[11px] ${
+                            isSelected
+                              ? 'text-white/80'
+                              : 'text-slate-500 dark:text-navy-200'
+                          }`}
+                        >
+                          {item.subtitle}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          {res.region}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#FF9900] tabular-nums">
-                          ${Number(res.estimatedMonthlyUsd || 0).toFixed(2)}/mo
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {item.status && !isSelected && <StatusBadge status={item.status} />}
+                      <ArrowRight
+                        className={`h-3.5 w-3.5 ${
+                          isSelected ? 'text-white' : 'text-slate-300 dark:text-navy-300'
+                        }`}
+                      />
+                    </div>
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-slate-200/80 bg-lightPrimary/60 px-4 py-2 text-[11px] text-slate-500 dark:border-white/10 dark:bg-navy-900/60 dark:text-navy-200">
+          <span>↑↓ Navigate · ↵ Run · Esc Close</span>
+          <span className="font-mono font-semibold">Ctrl+K</span>
         </div>
       </div>
     </div>

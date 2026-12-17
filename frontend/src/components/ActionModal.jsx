@@ -1,150 +1,185 @@
-import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Play, Square, RotateCw, X, ArrowRight, Loader2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Play,
+  RotateCw,
+  ShieldAlert,
+  Square,
+  X,
+} from 'lucide-react';
 import { StatusBadge } from './ResourceTable.jsx';
 
 const ACTION_CONFIG = {
   start: {
     title: 'Start EC2 Instance',
-    verb: 'Start',
-    targetState: 'running',
-    transitionalState: 'pending',
+    buttonLabel: 'Start Instance',
     icon: Play,
-    accent: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400',
-    button: 'bg-emerald-600 hover:bg-emerald-500 text-white',
-    warning:
-      'Starting this instance will resume compute billing for its instance type and allocate a dynamic public IP if configured on the subnet.',
+    iconWrap:
+      'bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+    buttonClass:
+      'bg-emerald-500 hover:bg-emerald-600 text-white shadow-sm',
+    summary:
+      'Boots the EC2 instance and resumes compute hourly billing in AWS.',
   },
   stop: {
     title: 'Stop EC2 Instance',
-    verb: 'Stop',
-    targetState: 'stopped',
-    transitionalState: 'stopping',
+    buttonLabel: 'Stop Instance',
     icon: Square,
-    accent: 'border-rose-500/30 bg-rose-500/10 text-rose-400',
-    button: 'bg-rose-600 hover:bg-rose-500 text-white',
-    warning:
-      'Stopping this instance will interrupt active workloads and erase any data stored on ephemeral instance-store volumes (EBS volumes remain intact).',
+    iconWrap:
+      'bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+    buttonClass:
+      'bg-rose-500 hover:bg-rose-600 text-white shadow-sm',
+    summary:
+      'Gracefully shuts down the EC2 instance and halts compute charges (EBS storage charges remain).',
   },
   reboot: {
     title: 'Reboot EC2 Instance',
-    verb: 'Reboot',
-    targetState: 'running',
-    transitionalState: 'rebooting',
+    buttonLabel: 'Reboot Instance',
     icon: RotateCw,
-    accent: 'border-amber-500/30 bg-amber-500/10 text-amber-400',
-    button: 'bg-[#FF9900] hover:bg-[#ffad33] text-[#252F3E]',
-    warning:
-      'Rebooting performs an OS-level restart while keeping the instance on the same physical host, retaining its private/public IP addresses and ephemeral volumes.',
+    iconWrap:
+      'bg-amber-50 text-amber-600 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+    buttonClass:
+      'bg-amber-500 hover:bg-amber-600 text-white shadow-sm',
+    summary:
+      'Performs an OS-level reboot without altering public/private IP associations or EBS mounts.',
   },
 };
 
-export default function ActionModal({ modalState, demoMode, submitting, onClose, onConfirm }) {
+export default function ActionModal({
+  modalState,
+  demoMode,
+  submitting = false,
+  onClose,
+  onConfirm,
+}) {
   const [confirmText, setConfirmText] = useState('');
 
   useEffect(() => {
     setConfirmText('');
-  }, [modalState]);
+  }, [modalState?.action, modalState?.resource?.id]);
 
   useEffect(() => {
-    if (!modalState) return;
-    function onKeyDown(e) {
-      if (e.key === 'Escape' && !submitting) onClose();
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    if (!modalState) return undefined;
+    const handleKey = (e) => {
+      if (e.key === 'Escape' && !submitting) onClose?.();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
   }, [modalState, submitting, onClose]);
 
-  if (!modalState) return null;
-  const { resource, action } = modalState;
-  const cfg = ACTION_CONFIG[action];
-  if (!cfg) return null;
+  if (!modalState?.resource || !modalState?.action) return null;
 
-  const Icon = cfg.icon;
-  const envVal = String(resource.tags?.Environment || resource.tags?.Env || '').toLowerCase();
-  const requiresTypedConfirm =
-    !demoMode &&
-    (action === 'stop' || action === 'reboot') &&
-    (envVal === 'production' || envVal === 'prod');
+  const { action, resource } = modalState;
+  const cfg = ACTION_CONFIG[action] || ACTION_CONFIG.stop;
+  const ActionIcon = cfg.icon;
 
-  const typedMatch =
-    !requiresTypedConfirm ||
-    confirmText.trim() === resource.id ||
-    confirmText.trim() === resource.name;
+  const envVal = String(
+    resource.env ||
+      resource.environment ||
+      resource.tags?.Environment ||
+      resource.tags?.Env ||
+      ''
+  ).toLowerCase();
+  const requiresTypedConfirm = ['prod', 'production', 'prd'].includes(envVal) && action !== 'start';
+  const expectedMatch =
+    confirmText.trim() === String(resource.id || '').trim() ||
+    (resource.name && confirmText.trim() === String(resource.name).trim());
+  const confirmDisabled = submitting || (requiresTypedConfirm && !expectedMatch);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onClick={() => !submitting && onClose()}
-    >
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div
-        className="cp-card w-full max-w-lg rounded-2xl p-6 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-4">
+        className="fixed inset-0 bg-navy-900/60 backdrop-blur-sm"
+        onClick={() => !submitting && onClose?.()}
+      />
+
+      <div className="hz-card relative z-10 w-full max-w-md overflow-hidden p-6">
+        <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className={`flex h-10 w-10 items-center justify-center rounded-xl border ${cfg.accent}`}>
-              <Icon className="h-5 w-5" />
+            <div
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border ${cfg.iconWrap}`}
+            >
+              <ActionIcon className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold">{cfg.title}</h3>
-              <p className="text-xs text-[var(--cp-muted)]">Confirm infrastructure lifecycle action</p>
+              <h3 className="text-base font-extrabold text-navy-700 dark:text-white">
+                {cfg.title}
+              </h3>
+              <p className="text-xs font-medium text-slate-500 dark:text-navy-200">
+                {demoMode ? 'Demo Simulation Action' : 'Live AWS EC2 API Action'}
+              </p>
             </div>
           </div>
+
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--cp-muted)] transition hover:bg-zinc-800/50 hover:text-[var(--cp-text)]"
+            className="rounded-xl p-1.5 text-slate-400 hover:bg-lightPrimary hover:text-navy-700 disabled:opacity-40 dark:hover:bg-navy-700 dark:hover:text-white"
+            aria-label="Close confirmation dialog"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="cp-subcard mt-5 space-y-3 rounded-xl p-4 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[var(--cp-muted)]">Instance Name</span>
-            <span className="font-semibold">{resource.name}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[var(--cp-muted)]">Instance ID</span>
-            <span className="font-mono">{resource.id}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[var(--cp-muted)]">Region / Type</span>
-            <span className="font-mono">
-              {resource.region} · {resource.type}
-            </span>
-          </div>
-          <div className="flex items-center justify-between border-t border-[var(--cp-border)] pt-3">
-            <span className="text-[var(--cp-muted)]">State Transition</span>
-            <div className="flex items-center gap-1.5">
-              <StatusBadge status={resource.status} />
-              <ArrowRight className="h-3.5 w-3.5 text-[var(--cp-muted)]" />
-              <StatusBadge status={cfg.transitionalState} />
-              <ArrowRight className="h-3.5 w-3.5 text-[var(--cp-muted)]" />
-              <StatusBadge status={cfg.targetState} />
-            </div>
-          </div>
-        </div>
+        <p className="mt-4 text-xs leading-relaxed text-slate-600 dark:text-navy-200">
+          {cfg.summary}
+        </p>
 
-        <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#FF9900]/30 bg-[#FF9900]/5 p-3 text-xs">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF9900]" />
-          <p>{cfg.warning}</p>
+        {/* Target Resource Summary Card */}
+        <div className="hz-subcard mt-4 space-y-2 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-bold text-navy-700 dark:text-white">
+              {resource.name || resource.id}
+            </span>
+            <StatusBadge status={resource.status} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-navy-200">
+            <code className="rounded bg-white px-2 py-0.5 font-mono text-navy-700 dark:bg-navy-800 dark:text-white">
+              {resource.id}
+            </code>
+            <span>·</span>
+            <span>{resource.region || 'us-east-1'}</span>
+            {resource.instanceType && (
+              <>
+                <span>·</span>
+                <span className="font-mono">{resource.instanceType}</span>
+              </>
+            )}
+          </div>
         </div>
 
         {requiresTypedConfirm && (
-          <div className="mt-4 space-y-1.5 text-xs">
-            <label className="block font-medium text-rose-400">
-              Production Guard: Type <span className="font-mono">{resource.id}</span> or{' '}
-              <span className="font-mono">{resource.name}</span> to confirm
-            </label>
+          <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-500/30 dark:bg-amber-500/10">
+            <div className="flex items-start gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>Production Safety Guard Active</span>
+            </div>
+            <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-200">
+              Type <code className="font-mono font-bold">{resource.id}</code>
+              {resource.name ? (
+                <>
+                  {' '}
+                  or <code className="font-mono font-bold">{resource.name}</code>
+                </>
+              ) : null}{' '}
+              to confirm this production change.
+            </p>
             <input
               type="text"
               value={confirmText}
               onChange={(e) => setConfirmText(e.target.value)}
               placeholder={resource.id}
-              className="cp-subcard w-full rounded-lg px-3 py-2 font-mono text-xs outline-none focus:border-rose-500"
+              className="hz-control mt-2.5 w-full px-3 py-2 font-mono text-xs"
+              autoFocus
             />
+          </div>
+        )}
+
+        {!demoMode && !requiresTypedConfirm && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl bg-lightPrimary px-3 py-2 text-[11px] text-slate-600 dark:bg-navy-900 dark:text-navy-200">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <span>Live AWS credentials active — real AWS EC2 state will change.</span>
           </div>
         )}
 
@@ -153,18 +188,18 @@ export default function ActionModal({ modalState, demoMode, submitting, onClose,
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="cp-subcard rounded-xl px-4 py-2 text-xs font-medium transition hover:border-zinc-500 disabled:opacity-50"
+            className="rounded-xl border border-slate-200/80 bg-white px-4 py-2 text-xs font-bold text-slate-600 transition hover:bg-lightPrimary disabled:opacity-40 dark:border-white/10 dark:bg-navy-700 dark:text-navy-200 dark:hover:text-white"
           >
             Cancel
           </button>
           <button
             type="button"
-            disabled={submitting || !typedMatch}
-            onClick={() => onConfirm(resource, action)}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold shadow-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${cfg.button}`}
+            disabled={confirmDisabled}
+            onClick={() => onConfirm?.(action, resource)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${cfg.buttonClass}`}
           >
-            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            <span>Confirm {cfg.verb}</span>
+            <ActionIcon className="h-3.5 w-3.5" />
+            {submitting ? 'Executing...' : cfg.buttonLabel}
           </button>
         </div>
       </div>

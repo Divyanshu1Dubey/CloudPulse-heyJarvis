@@ -1,76 +1,95 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  X,
-  ExternalLink,
-  Copy,
-  Check,
-  Play,
-  Square,
-  RotateCw,
-  Tag,
-  Cpu,
   Activity,
+  Check,
+  Clock,
+  Copy,
   DollarSign,
+  ExternalLink,
+  Globe,
+  Info,
+  Layers,
+  Play,
   RefreshCw,
+  RotateCw,
+  Server,
+  Square,
+  Tag,
+  X,
 } from 'lucide-react';
 import { fetchResourceMetrics } from '../api/client.js';
-import { StatusBadge, formatUptime } from './ResourceTable.jsx';
-import { PRODUCT_ORDER, getWorkloadTheme, ProductBadge } from './ProductPortfolioCards.jsx';
+import { StatusBadge, formatUptime, SERVICE_META } from './ResourceTable.jsx';
+import { PRODUCT_ORDER, getWorkloadTheme } from './ProductPortfolioCards.jsx';
 
-function buildAwsConsoleUrl(resource) {
+export function buildAwsConsoleUrl(resource) {
   if (!resource) return null;
-  const r = encodeURIComponent(resource.region || 'us-east-1');
-  const id = encodeURIComponent(resource.id);
-  switch (resource.service) {
+  const region = resource.region && resource.region !== 'global' ? resource.region : 'us-east-1';
+  const id = encodeURIComponent(resource.id || '');
+  const name = encodeURIComponent(resource.name || resource.id || '');
+  const svc = String(resource.service || '').toLowerCase();
+
+  switch (svc) {
     case 'ec2':
-      return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#InstanceDetails:instanceId=${id}`;
-    case 'ebs':
-      return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#VolumeDetails:volumeId=${id}`;
-    case 'eip':
-      return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#Addresses:`;
-    case 's3':
-      return `https://s3.console.aws.amazon.com/s3/buckets/${id}?region=${r}`;
-    case 'rds':
-      return `https://${r}.console.aws.amazon.com/rds/home?region=${r}#database:id=${id};is-cluster=false`;
-    case 'lambda':
-      return `https://${r}.console.aws.amazon.com/lambda/home?region=${r}#/functions/${id}`;
-    case 'nat':
-      return `https://${r}.console.aws.amazon.com/vpc/home?region=${r}#NatGatewayDetails:natGatewayId=${id}`;
+      return `https://${region}.console.aws.amazon.com/ec2/home?region=${region}#InstanceDetails:instanceId=${id}`;
     case 'ecs':
-      return `https://${r}.console.aws.amazon.com/ecs/v2/clusters?region=${r}`;
+      return `https://${region}.console.aws.amazon.com/ecs/v2/clusters/${name}?region=${region}`;
+    case 'rds':
+      return `https://${region}.console.aws.amazon.com/rds/home?region=${region}#database:id=${name}`;
+    case 's3':
+      return `https://s3.console.aws.amazon.com/s3/buckets/${name}?region=${region}`;
+    case 'lambda':
+      return `https://${region}.console.aws.amazon.com/lambda/home?region=${region}#/functions/${name}`;
     case 'elb':
-      return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#LoadBalancers:`;
+      return `https://${region}.console.aws.amazon.com/ec2/home?region=${region}#LoadBalancers:`;
+    case 'nat':
+      return `https://${region}.console.aws.amazon.com/vpc/home?region=${region}#NatGateways:natGatewayId=${id}`;
+    case 'eip':
+      return `https://${region}.console.aws.amazon.com/ec2/home?region=${region}#Addresses:AllocationId=${id}`;
     case 'elasticache':
-      return `https://${r}.console.aws.amazon.com/elasticache/home?region=${r}#/redis`;
+      return `https://${region}.console.aws.amazon.com/elasticache/home?region=${region}#/redis`;
     case 'dynamodb':
-      return `https://${r}.console.aws.amazon.com/dynamodbv2/home?region=${r}#table?name=${id}`;
+      return `https://${region}.console.aws.amazon.com/dynamodbv2/home?region=${region}#table?name=${name}`;
+    case 'ebs':
+      return `https://${region}.console.aws.amazon.com/ec2/home?region=${region}#VolumeDetails:volumeId=${id}`;
     case 'sagemaker':
-      return `https://${r}.console.aws.amazon.com/sagemaker/home?region=${r}#/studio`;
+      return `https://${region}.console.aws.amazon.com/sagemaker/home?region=${region}#/notebook-instances`;
     case 'secretsmanager':
-      return `https://${r}.console.aws.amazon.com/secretsmanager/secret?name=${id}&region=${r}`;
+      return `https://${region}.console.aws.amazon.com/secretsmanager/secret?name=${name}&region=${region}`;
     case 'kms':
-      return `https://${r}.console.aws.amazon.com/kms/home?region=${r}#/kms/keys/${id}`;
+      return `https://${region}.console.aws.amazon.com/kms/home?region=${region}#/kms/keys/${id}`;
     case 'wafv2':
-      return `https://${r}.console.aws.amazon.com/wafv2/homev2/web-acls?region=${r}`;
+      return `https://${region}.console.aws.amazon.com/wafv2/homev2/web-acls?region=${region}`;
     case 'cloudtrail':
-      return `https://${r}.console.aws.amazon.com/cloudtrailv2/home?region=${r}#/trails`;
+      return `https://${region}.console.aws.amazon.com/cloudtrailv2/home?region=${region}#/trails`;
     case 'ecr':
-      return `https://${r}.console.aws.amazon.com/ecr/repositories?region=${r}`;
+      return `https://${region}.console.aws.amazon.com/ecr/repositories/private/${encodeURIComponent(
+        resource.accountId || ''
+      )}/${name}?region=${region}`;
+    case 'bedrock':
+      return `https://${region}.console.aws.amazon.com/bedrock/home?region=${region}`;
+    case 'codepipeline':
+      return `https://${region}.console.aws.amazon.com/codesuite/codepipeline/pipelines/${name}/view?region=${region}`;
     default:
-      return null;
+      return `https://${region}.console.aws.amazon.com/console/home?region=${region}`;
   }
 }
 
-function formatMetricValue(val, unitSuffix = '') {
-  if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
-  const num = Number(val);
-  if (unitSuffix === ' B') {
-    if (num >= 1024 ** 3) return `${(num / 1024 ** 3).toFixed(2)} GB`;
-    if (num >= 1024 ** 2) return `${(num / 1024 ** 2).toFixed(1)} MB`;
-    if (num >= 1024) return `${(num / 1024).toFixed(1)} KB`;
-    return `${Math.round(num)} B`;
+function formatMetricValue(value, unit = '') {
+  if (value == null || Number.isNaN(Number(value))) return '—';
+  const n = Number(value);
+  const u = String(unit || '').trim();
+  const ul = u.toLowerCase();
+  if (ul.includes('percent') || u === '%') return `${n.toFixed(2)}%`;
+  if (ul.includes('byte') || ul === 'b' || u === ' B') {
+    if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`;
+    if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${Math.round(n)} B`;
   }
-  return `${Number.isInteger(num) ? num : num.toFixed(2)}${unitSuffix}`;
+  if (ul === 'ms' || ul.includes('milli')) return `${n.toFixed(1)} ms`;
+  if (ul === 's' || ul.includes('second')) return `${n.toFixed(2)} s`;
+  const formatted = Number.isInteger(n) ? n.toLocaleString() : n.toFixed(2);
+  return u ? `${formatted}${u}` : formatted;
 }
 
 export default function ResourceDrawer({
@@ -82,404 +101,528 @@ export default function ResourceDrawer({
   onOpenActionModal,
   onReassignProduct,
 }) {
+  const [metricsState, setMetricsState] = useState({
+    loading: false,
+    error: null,
+    data: null,
+  });
   const [copiedKey, setCopiedKey] = useState(null);
-  const [telemetry, setTelemetry] = useState(null);
-  const [loadingMetrics, setLoadingMetrics] = useState(false);
 
   const loadMetrics = useCallback(
     async (forceRefresh = false) => {
-      if (!resource) return;
-      setLoadingMetrics(true);
+      if (!resource?.id || !resource?.service) return;
+      setMetricsState((prev) => ({ ...prev, loading: true, error: null }));
       try {
-        const data = await fetchResourceMetrics({
+        const res = await fetchResourceMetrics({
           service: resource.service,
           id: resource.id,
           region: resource.region,
           forceRefresh,
         });
-        setTelemetry(data);
+        setMetricsState({ loading: false, error: null, data: res });
       } catch (err) {
-        setTelemetry({
-          supported: false,
-          source: 'error',
-          error: err.message,
-          metrics: [],
+        setMetricsState({
+          loading: false,
+          error: err.message || 'Unable to load CloudWatch telemetry',
+          data: null,
         });
-      } finally {
-        setLoadingMetrics(false);
       }
     },
-    [resource]
+    [resource?.service, resource?.id, resource?.region]
   );
 
   useEffect(() => {
-    setTelemetry(null);
-    if (resource) {
-      loadMetrics(false);
-    }
-  }, [resource, loadMetrics]);
+    if (!resource?.id || !resource?.service) return undefined;
+    let active = true;
+    setMetricsState({ loading: true, error: null, data: null });
+    fetchResourceMetrics({
+      service: resource.service,
+      id: resource.id,
+      region: resource.region,
+      forceRefresh: false,
+    })
+      .then((res) => {
+        if (active) setMetricsState({ loading: false, error: null, data: res });
+      })
+      .catch((err) => {
+        if (active) {
+          setMetricsState({
+            loading: false,
+            error: err.message || 'Unable to load CloudWatch telemetry',
+            data: null,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [resource?.service, resource?.id, resource?.region]);
 
   useEffect(() => {
-    if (!resource) return;
-    function handleKey(e) {
-      if (e.key === 'Escape') onClose();
-    }
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    if (!resource) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [resource, onClose]);
 
   const resourceEvents = useMemo(() => {
-    if (!resource) return [];
-    return events.filter((e) => e.resourceId === resource.id).slice(0, 8);
-  }, [events, resource]);
+    if (!resource?.id) return [];
+    return events.filter((ev) => ev.resourceId === resource.id).slice(0, 10);
+  }, [events, resource?.id]);
 
   if (!resource) return null;
 
+  const svcKey = String(resource.service || '').toLowerCase();
+  const svcMeta = SERVICE_META[svcKey] || {
+    label: svcKey.toUpperCase() || 'AWS',
+    shortLabel: svcKey.toUpperCase() || 'AWS',
+    icon: Server,
+    badgeClass:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/10 dark:text-slate-200 dark:border-white/15',
+  };
+  const ServiceIcon = svcMeta.icon;
   const consoleUrl = buildAwsConsoleUrl(resource);
-  const tags = Object.entries(resource.tags || {});
-  const metadataEntries = Object.entries(resource.metadata || {});
-  const lowerStatus = String(resource.status || '').toLowerCase();
-  const isTransitional = ['pending', 'stopping', 'rebooting', 'starting', 'modifying'].includes(
-    lowerStatus
-  );
-
+  const currentWorkload = resource.product || resource.workload || 'Extras';
+  const wlTheme = getWorkloadTheme(currentWorkload);
   const workloadOptions = Array.from(
-    new Set([...(availableWorkloads || []), resource.product || 'Extras'])
+    new Set([...(availableWorkloads || PRODUCT_ORDER), currentWorkload])
   );
+  const normStatus = String(resource.status || '').toLowerCase();
+  const isEc2 = svcKey === 'ec2';
+  const uptime = formatUptime(resource.launchTime, resource.status);
 
-  function copyValue(label, value) {
-    navigator.clipboard?.writeText(String(value));
+  const metricsList = metricsState.data?.metrics || [];
+  const meta = resource.metadata || {};
+  const monthlyUsd = Number(
+    resource.estimatedMonthlyUsd ?? resource.estimatedMonthlyCost ?? 0
+  );
+  const hourlyUsd = Number(
+    resource.estimatedHourlyUsd ?? resource.hourlyCost ?? 0
+  );
+  const envLabel =
+    resource.tags?.Environment ||
+    resource.tags?.Env ||
+    resource.tags?.Stage ||
+    resource.env ||
+    resource.environment ||
+    '';
+  const tagsList = Object.entries(resource.tags || {});
+  const specRows = [
+    { label: 'Resource ID', value: resource.id, copyable: true },
+    { label: 'Service', value: svcMeta.label },
+    { label: 'Region', value: resource.region || 'global' },
+    { label: 'Availability Zone', value: meta.availabilityZone || resource.availabilityZone || '—' },
+    { label: 'Environment', value: envLabel || '—' },
+    { label: 'Account ID', value: resource.accountId || meta.accountId || '—' },
+    {
+      label: 'Instance Type / Class',
+      value:
+        resource.instanceType ||
+        meta.instanceClass ||
+        resource.instanceClass ||
+        resource.dbInstanceClass ||
+        (resource.type && resource.type !== resource.service ? resource.type : '—'),
+    },
+    { label: 'Engine / Runtime', value: meta.engine || resource.engine || meta.runtime || resource.runtime || '—' },
+    { label: 'Platform / Arch', value: [meta.platform, meta.architecture].filter(Boolean).join(' · ') || '—' },
+    { label: 'Private IP', value: meta.privateIp || resource.privateIp || '—', copyable: Boolean(meta.privateIp || resource.privateIp) },
+    { label: 'Public IP', value: meta.publicIp || resource.publicIp || '—', copyable: Boolean(meta.publicIp || resource.publicIp) },
+    { label: 'VPC ID', value: meta.vpcId || resource.vpcId || '—', copyable: Boolean(meta.vpcId || resource.vpcId) },
+    { label: 'Subnet ID', value: meta.subnetId || resource.subnetId || '—' },
+    { label: 'ARN', value: meta.arn || resource.arn || '—', copyable: Boolean(meta.arn || resource.arn) },
+  ].filter((row) => row.value && row.value !== '—');
+
+  const handleCopy = (label, value) => {
+    if (!value) return;
+    navigator.clipboard?.writeText(String(value)).catch(() => {});
     setCopiedKey(label);
-    setTimeout(() => setCopiedKey((curr) => (curr === label ? null : curr)), 1400);
-  }
+    setTimeout(() => setCopiedKey((prev) => (prev === label ? null : prev)), 1500);
+  };
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/70 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <aside
-        className="cp-card flex h-full w-full max-w-lg flex-col border-y-0 border-r-0 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--cp-border)] p-5">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-md border border-[#FF9900]/30 bg-[#252F3E] px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-[#FF9900]">
-                {resource.serviceName || resource.service}
-              </span>
-              <span className="cp-subcard rounded-md px-2 py-0.5 font-mono text-[11px]">
-                {resource.region}
-              </span>
-              <StatusBadge status={resource.status} />
-              <ProductBadge product={resource.product || 'Extras'} />
+    <div className="fixed inset-0 z-50 flex justify-end">
+      {/* Backdrop */}
+      <div
+        className="fixed inset-0 bg-navy-900/50 backdrop-blur-sm transition-opacity"
+        onClick={onClose}
+      />
+
+      {/* Drawer Panel */}
+      <aside className="relative z-10 flex h-full w-full max-w-2xl flex-col overflow-hidden bg-lightPrimary shadow-2xl dark:bg-navy-900">
+        {/* Top Bar */}
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 bg-white px-6 py-5 dark:border-white/10 dark:bg-navy-800">
+          <div className="flex min-w-0 items-start gap-3.5">
+            <div
+              className={`mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border ${svcMeta.badgeClass}`}
+            >
+              <ServiceIcon className="h-5 w-5" />
             </div>
-            <h3 className="mt-2.5 truncate text-base font-semibold" title={resource.name}>
-              {resource.name}
-            </h3>
-            <div className="mt-1 flex items-center gap-2">
-              <span className="truncate font-mono text-xs text-[var(--cp-muted)]">{resource.id}</span>
-              <button
-                type="button"
-                onClick={() => copyValue('id', resource.id)}
-                className="rounded p-1 text-[var(--cp-muted)] transition hover:text-[#FF9900]"
-                title="Copy Resource ID"
-              >
-                {copiedKey === 'id' ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-lg font-extrabold tracking-tight text-navy-700 dark:text-white">
+                  {resource.name || resource.id}
+                </h2>
+                <StatusBadge status={resource.status} />
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-navy-200">
+                <code className="rounded bg-lightPrimary px-2 py-0.5 font-mono text-[11px] text-navy-700 dark:bg-navy-700 dark:text-white">
+                  {resource.id}
+                </code>
+                <span className="inline-flex items-center gap-1">
+                  <Globe className="h-3.5 w-3.5 text-slate-400" />
+                  {resource.region || 'global'}
+                </span>
+                {envLabel && (
+                  <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-navy-700 dark:text-navy-200">
+                    {envLabel}
+                  </span>
                 )}
-              </button>
+              </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--cp-muted)] transition hover:bg-zinc-800/50 hover:text-[var(--cp-text)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
 
-        {/* Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
-          {/* Quick Actions, Reassign Workload & AWS Console Link */}
-          <div className="flex flex-wrap items-center gap-2">
-            {onReassignProduct && (
-              <div className="cp-subcard inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Workload:
-                </span>
-                <select
-                  value={resource.product || 'Extras'}
-                  onChange={(e) => onReassignProduct(resource, e.target.value)}
-                  className="bg-transparent font-mono text-xs font-semibold text-[#FF9900] outline-none"
-                  aria-label="Reassign Workload Tag"
-                >
-                  {workloadOptions.map((prod) => (
-                    <option key={prod} value={prod} className="bg-[#111114] text-zinc-100">
-                      {getWorkloadTheme(prod).label || prod}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {resource.service === 'ec2' && (
-              <>
-                <button
-                  type="button"
-                  disabled={isTransitional || lowerStatus === 'running'}
-                  onClick={() => onOpenActionModal(resource, 'start')}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-medium text-emerald-400 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-35"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  <span>Start</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isTransitional || lowerStatus === 'stopped'}
-                  onClick={() => onOpenActionModal(resource, 'stop')}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-400 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-35"
-                >
-                  <Square className="h-3.5 w-3.5" />
-                  <span>Stop</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isTransitional || lowerStatus !== 'running'}
-                  onClick={() => onOpenActionModal(resource, 'reboot')}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-medium text-amber-400 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-35"
-                >
-                  <RotateCw className="h-3.5 w-3.5" />
-                  <span>Reboot</span>
-                </button>
-              </>
-            )}
-
+          <div className="flex shrink-0 items-center gap-2">
             {consoleUrl && !demoMode && (
               <a
                 href={consoleUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-[#FF9900] px-3 py-1.5 font-bold text-[#252F3E] transition hover:bg-[#ffad33]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-lightPrimary px-3 py-2 text-xs font-bold text-brand-500 transition hover:bg-brand-50 dark:bg-navy-700 dark:text-white dark:hover:bg-navy-600"
               >
-                <span>Open in AWS Console</span>
+                AWS Console
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl p-2 text-slate-400 transition hover:bg-lightPrimary hover:text-navy-700 dark:hover:bg-navy-700 dark:hover:text-white"
+              aria-label="Close resource inspector"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 space-y-5 overflow-y-auto p-6">
+          {/* Quick Summary KPI Row */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="hz-card p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-navy-200">
+                <DollarSign className="h-3.5 w-3.5 text-brand-500 dark:text-brand-300" />
+                Est. Monthly Cost
+              </div>
+              <p className="mt-1 text-xl font-extrabold tabular-nums text-navy-700 dark:text-white">
+                ${monthlyUsd.toFixed(2)}
+                <span className="text-xs font-medium text-slate-400">/mo</span>
+              </p>
+              <p className="mt-0.5 text-[11px] tabular-nums text-slate-500 dark:text-navy-200">
+                {hourlyUsd > 0
+                  ? `$${hourlyUsd.toFixed(4)}/hr`
+                  : 'Usage / storage billed'}
+              </p>
+            </div>
+
+            <div className="hz-card p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-navy-200">
+                <Clock className="h-3.5 w-3.5 text-emerald-500" />
+                Continuous Uptime
+              </div>
+              <p className="mt-1 text-xl font-extrabold tabular-nums text-navy-700 dark:text-white">
+                {uptime}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-navy-200">
+                {resource.launchTime
+                  ? new Date(resource.launchTime).toLocaleDateString()
+                  : 'No launch timestamp'}
+              </p>
+            </div>
+
+            <div className="hz-card p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-navy-200">
+                <Layers className="h-3.5 w-3.5 text-brand-500 dark:text-brand-300" />
+                Workload Allocation
+              </div>
+              <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-slate-200/80 bg-lightPrimary px-2.5 py-1.5 dark:border-white/10 dark:bg-navy-900">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: wlTheme.hex || '#422AFB' }}
+                />
+                <select
+                  value={currentWorkload}
+                  onChange={(e) => onReassignProduct?.(resource.id, e.target.value)}
+                  className="w-full bg-transparent text-xs font-bold text-navy-700 focus:outline-none dark:text-white"
+                >
+                  {workloadOptions.map((w) => (
+                    <option key={w} value={w} className="dark:bg-navy-800">
+                      {w}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
           </div>
 
-          {/* Estimated Run-Rate & Real CloudWatch Telemetry */}
-          <div className="cp-subcard rounded-xl p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-                <DollarSign className="h-3.5 w-3.5 text-[#FF9900]" />
-                <span>Est. Run-Rate &amp; Live CloudWatch</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-[11px] text-[var(--cp-muted)]">
-                  Uptime: {formatUptime(resource.launchTime, resource.status, Date.now())}
-                </span>
-                <button
-                  type="button"
-                  disabled={loadingMetrics}
-                  onClick={() => loadMetrics(true)}
-                  title="Fetch fresh CloudWatch metrics"
-                  className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-[#FF9900] disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingMetrics ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-3 flex items-end justify-between gap-4">
+          {/* EC2 Lifecycle Controls */}
+          {isEc2 && (
+            <div className="hz-card flex flex-wrap items-center justify-between gap-3 p-4">
               <div>
-                <div className="font-mono text-xl font-bold text-[#FF9900] tabular-nums">
-                  ${Number(resource.estimatedMonthlyUsd || 0).toFixed(2)}/mo
-                </div>
-                <div className="font-mono text-[11px] text-[var(--cp-muted)]">
-                  ${Number(resource.estimatedHourlyUsd || 0).toFixed(4)}/hr on-demand est.
-                </div>
-                {resource.classificationSource && (
-                  <div className="mt-1 font-mono text-[10px] text-zinc-500">
-                    Rule: <span className="text-zinc-300">{resource.classificationSource}</span>
-                  </div>
+                <h3 className="text-sm font-bold text-navy-700 dark:text-white">
+                  EC2 Instance Lifecycle Control
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-navy-200">
+                  {demoMode
+                    ? 'Demo mode simulates lifecycle state transitions safely.'
+                    : 'Executes live AWS EC2 API actions against this instance.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {normStatus === 'stopped' && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenActionModal?.('start', resource)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-600"
+                  >
+                    <Play className="h-3.5 w-3.5" /> Start
+                  </button>
+                )}
+                {normStatus === 'running' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenActionModal?.('reboot', resource)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-700 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" /> Reboot
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenActionModal?.('stop', resource)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-rose-600"
+                    >
+                      <Square className="h-3.5 w-3.5" /> Stop
+                    </button>
+                  </>
                 )}
               </div>
-              {telemetry?.source && (
-                <span className="rounded-md border border-zinc-800 bg-[#09090B] px-2 py-0.5 font-mono text-[10px] text-zinc-400">
-                  {telemetry.source}
-                </span>
-              )}
+            </div>
+          )}
+
+          {/* Live CloudWatch Telemetry Section */}
+          <div className="hz-card p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-lightPrimary text-brand-500 dark:bg-navy-700 dark:text-brand-300">
+                  <Activity className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-navy-700 dark:text-white">
+                    Live CloudWatch Telemetry
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-navy-200">
+                    {metricsState.data?.source
+                      ? `Source: ${metricsState.data.source}${
+                          metricsState.data.fetchedAt
+                            ? ` · Updated ${new Date(metricsState.data.fetchedAt).toLocaleTimeString()}`
+                            : ''
+                        }`
+                      : 'Real-time AWS CloudWatch metric datapoints'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={metricsState.loading}
+                onClick={() => loadMetrics(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-lightPrimary px-3 py-1.5 text-xs font-bold text-navy-700 transition hover:border-brand-300 disabled:opacity-50 dark:border-white/10 dark:bg-navy-700 dark:text-white"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${metricsState.loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
             </div>
 
-            {/* Real CloudWatch Telemetry */}
-            <div className="mt-3 border-t border-zinc-800/80 pt-3">
-              {loadingMetrics && !telemetry ? (
-                <div className="py-2 font-mono text-[11px] text-zinc-400">
-                  Querying AWS CloudWatch metrics in {resource.region}...
-                </div>
-              ) : telemetry?.supported && telemetry.metrics?.length > 0 ? (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {telemetry.metrics.map((m, idx) => {
-                    const pts = m.datapoints || [];
-                    const maxPt = Math.max(1, ...pts.map((p) => Number(p.value || 0)));
-                    const accent = idx === 0 ? 'text-cyan-400' : 'text-indigo-300';
-                    const barColor = idx === 0 ? 'bg-cyan-500/75' : 'bg-indigo-400/75';
-                    return (
-                      <div key={m.key} className="rounded-lg border border-zinc-800/70 bg-[#09090B]/60 p-2.5">
-                        <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-zinc-400">
-                          <span className="truncate" title={`${m.namespace} · ${m.metricName}`}>
-                            {m.label}
+            {metricsState.loading && !metricsState.data ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {[1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="h-28 animate-pulse rounded-2xl bg-lightPrimary dark:bg-navy-700/60"
+                  />
+                ))}
+              </div>
+            ) : metricsState.error ? (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+                {metricsState.error}
+              </div>
+            ) : metricsList.length === 0 ? (
+              <div className="flex items-start gap-2.5 rounded-2xl bg-lightPrimary px-4 py-3.5 text-xs text-slate-600 dark:bg-navy-900/70 dark:text-navy-200">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-brand-500 dark:text-brand-300" />
+                <span>
+                  {metricsState.data?.note ||
+                    'No CloudWatch datapoints were returned for this resource in the active time window.'}
+                </span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {metricsList.map((m) => {
+                  const pts = Array.isArray(m.datapoints) ? m.datapoints : [];
+                  const maxVal = Math.max(
+                    ...pts.map((p) => Number(p.value ?? p.average ?? p.sum ?? 0)),
+                    1e-6
+                  );
+                  const unitStr = m.unitSuffix ?? m.unit ?? '';
+                  const latestVal = m.latestValue ?? m.latest ?? m.average ?? m.value;
+                  const avgVal = m.avgValue ?? m.average;
+                  return (
+                    <div
+                      key={`${m.namespace || ''}-${m.key || m.metricName || m.label}`}
+                      className="hz-subcard p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-bold text-slate-500 dark:text-navy-200">
+                          {m.label || m.metricName}
+                        </span>
+                        {unitStr && (
+                          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-400 dark:bg-navy-800">
+                            {unitStr.trim()}
                           </span>
-                          <span className={`font-semibold ${accent}`}>
-                            {formatMetricValue(m.latestValue, m.unitSuffix)}
-                          </span>
-                        </div>
-                        {pts.length > 0 ? (
-                          <>
-                            <div className="mt-1.5 flex h-6 items-end gap-0.5">
-                              {pts.map((p, i) => {
-                                const hPct = Math.max(8, Math.round((Number(p.value || 0) / maxPt) * 100));
+                        )}
+                      </div>
+                      {m.error ? (
+                        <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-300">
+                          {m.error}
+                        </p>
+                      ) : (
+                        <>
+                          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                            <span className="text-lg font-extrabold tabular-nums text-navy-700 dark:text-white">
+                              {formatMetricValue(latestVal, unitStr)}
+                            </span>
+                            {avgVal != null && (
+                              <span className="text-[11px] tabular-nums text-slate-400 dark:text-navy-200">
+                                Avg: {formatMetricValue(avgVal, unitStr)}
+                              </span>
+                            )}
+                          </div>
+
+                          {pts.length > 0 && (
+                            <div className="mt-3 flex h-10 items-end gap-1">
+                              {pts.slice(-20).map((pt, idx) => {
+                                const val = Number(pt.value ?? pt.average ?? pt.sum ?? 0);
+                                const pct = Math.max(8, Math.round((val / maxVal) * 100));
                                 return (
                                   <div
-                                    key={i}
-                                    title={`${new Date(p.timestamp).toLocaleTimeString()}: ${formatMetricValue(p.value, m.unitSuffix)}`}
-                                    className={`flex-1 rounded-t ${barColor}`}
-                                    style={{ height: `${hPct}%` }}
+                                    key={`${pt.timestamp || idx}-${idx}`}
+                                    title={`${pt.timestamp ? new Date(pt.timestamp).toLocaleTimeString() : ''}: ${formatMetricValue(val, unitStr)}`}
+                                    className="flex-1 rounded-t bg-brand-500/80 transition-all hover:bg-brand-500 dark:bg-brand-400/80 dark:hover:bg-brand-300"
+                                    style={{ height: `${pct}%` }}
                                   />
                                 );
                               })}
                             </div>
-                            <div className="mt-1 flex justify-between font-mono text-[9px] text-zinc-500">
-                              <span>avg {formatMetricValue(m.avgValue, m.unitSuffix)}</span>
-                              <span>max {formatMetricValue(m.maxValue, m.unitSuffix)}</span>
-                            </div>
-                          </>
-                        ) : (
-                          <div className="mt-1.5 font-mono text-[10px] text-zinc-500">
-                            {m.error ? `Error: ${m.error}` : 'No CloudWatch datapoints in window'}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="font-mono text-[10px] text-zinc-500">
-                  {telemetry?.error
-                    ? `CloudWatch unavailable: ${telemetry.error}`
-                    : 'No CloudWatch utilization stream applicable for this resource type.'}
-                </div>
-              )}
-            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* Configuration & Network */}
-          <div>
-            <div className="mb-2.5 flex items-center gap-2 font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-              <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-              <span>Configuration &amp; Network</span>
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div className="cp-subcard rounded-xl p-3">
-                <div className="text-[10px] uppercase tracking-wider text-[var(--cp-muted)]">Resource Type</div>
-                <div className="mt-1 font-mono">{resource.type}</div>
-              </div>
-              <div className="cp-subcard rounded-xl p-3">
-                <div className="text-[10px] uppercase tracking-wider text-[var(--cp-muted)]">Launch / Modified</div>
-                <div className="mt-1 font-mono">
-                  {resource.launchTime ? new Date(resource.launchTime).toLocaleString() : '—'}
-                </div>
-              </div>
-              {metadataEntries.map(([key, val]) => (
+          {/* Resource Metadata */}
+          <div className="hz-card p-5">
+            <h3 className="mb-3 text-sm font-bold text-navy-700 dark:text-white">
+              Configuration & Identifiers
+            </h3>
+            <div className="divide-y divide-slate-100 dark:divide-white/5">
+              {specRows.map((row) => (
                 <div
-                  key={key}
-                  className={`cp-subcard rounded-xl p-3 ${
-                    String(val || '').length > 36 ? 'sm:col-span-2' : ''
-                  }`}
+                  key={row.label}
+                  className="flex items-center justify-between gap-4 py-2.5 text-xs"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wider text-[var(--cp-muted)]">{key}</span>
-                    {val && (
+                  <span className="shrink-0 font-semibold text-slate-500 dark:text-navy-200">
+                    {row.label}
+                  </span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate font-mono font-medium text-navy-700 dark:text-white">
+                      {row.value}
+                    </span>
+                    {row.copyable && (
                       <button
                         type="button"
-                        onClick={() => copyValue(key, val)}
-                        className="text-[var(--cp-muted)] hover:text-[#FF9900]"
-                        title={`Copy ${key}`}
+                        onClick={() => handleCopy(row.label, row.value)}
+                        className="rounded p-1 text-slate-400 hover:bg-lightPrimary hover:text-navy-700 dark:hover:bg-navy-700 dark:hover:text-white"
+                        title={`Copy ${row.label}`}
                       >
-                        {copiedKey === key ? (
-                          <Check className="h-3 w-3 text-emerald-400" />
+                        {copiedKey === row.label ? (
+                          <Check className="h-3 w-3 text-emerald-500" />
                         ) : (
                           <Copy className="h-3 w-3" />
                         )}
                       </button>
                     )}
                   </div>
-                  <div className="mt-1 break-all font-mono">
-                    {val === null || val === undefined ? '—' : String(val)}
-                  </div>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Tags */}
-          <div>
-            <div className="mb-2.5 flex items-center gap-2 font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-              <Tag className="h-3.5 w-3.5 text-[#FF9900]" />
-              <span>Resource Tags ({tags.length})</span>
+          {/* AWS Tags */}
+          <div className="hz-card p-5">
+            <div className="mb-3 flex items-center gap-2">
+              <Tag className="h-4 w-4 text-brand-500 dark:text-brand-300" />
+              <h3 className="text-sm font-bold text-navy-700 dark:text-white">
+                AWS Tags ({tagsList.length})
+              </h3>
             </div>
-            {tags.length > 0 ? (
-              <div className="cp-subcard divide-y divide-[var(--cp-border)] overflow-hidden rounded-xl">
-                {tags.map(([k, v]) => (
-                  <div key={k} className="flex items-center justify-between gap-3 px-3 py-2">
-                    <span className="font-mono text-[var(--cp-muted)]">{k}</span>
-                    <span className="truncate font-mono" title={String(v)}>
-                      {String(v) || '—'}
-                    </span>
-                  </div>
-                ))}
-              </div>
+            {tagsList.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-navy-200">
+                No tags detected on this resource.
+              </p>
             ) : (
-              <div className="cp-subcard rounded-xl px-3 py-4 text-center text-[var(--cp-muted)]">
-                No tags attached to this resource.
+              <div className="flex flex-wrap gap-2">
+                {tagsList.map(([k, v]) => (
+                  <span
+                    key={k}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200/80 bg-lightPrimary px-2.5 py-1 text-xs dark:border-white/10 dark:bg-navy-900"
+                  >
+                    <span className="font-bold text-slate-500 dark:text-navy-200">{k}:</span>
+                    <span className="font-mono font-semibold text-navy-700 dark:text-white">
+                      {String(v)}
+                    </span>
+                  </span>
+                ))}
               </div>
             )}
           </div>
 
-          {/* Per-Resource Live SSE Logs */}
-          <div>
-            <div className="mb-2 flex items-center gap-2 font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
-              <Activity className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Resource SSE Events ({resourceEvents.length})</span>
-            </div>
-            {resourceEvents.length === 0 ? (
-              <div className="cp-subcard rounded-xl px-3 py-3 text-[var(--cp-muted)]">
-                No state transition events captured for this resource in the current session yet.
-              </div>
-            ) : (
-              <div className="space-y-1.5">
+          {/* Resource Activity History */}
+          {resourceEvents.length > 0 && (
+            <div className="hz-card p-5">
+              <h3 className="mb-3 text-sm font-bold text-navy-700 dark:text-white">
+                Recent Events for this Resource
+              </h3>
+              <div className="space-y-2">
                 {resourceEvents.map((ev, idx) => (
                   <div
-                    key={ev.id || idx}
-                    className="cp-subcard flex items-center justify-between rounded-lg px-3 py-2 font-mono text-[11px]"
+                    key={ev.id || `${ev.timestamp}-${idx}`}
+                    className="hz-subcard flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
                   >
-                    <span>
-                      {ev.previousStatus ? `${ev.previousStatus} → ` : ''}
-                      <span className="text-emerald-400">{ev.status}</span>
+                    <span className="font-medium text-navy-700 dark:text-white">
+                      {ev.message || ev.type}
                     </span>
-                    <span className="text-[var(--cp-muted)]">
+                    <span className="shrink-0 font-mono text-[11px] text-slate-400">
                       {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : ''}
                     </span>
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </aside>
     </div>
