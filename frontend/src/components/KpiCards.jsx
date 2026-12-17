@@ -58,12 +58,38 @@ function MiniSparkline({ points }) {
   );
 }
 
+const SERVICE_SHORT_LABELS = {
+  ec2: 'EC2',
+  ecs: 'ECS',
+  rds: 'RDS',
+  s3: 'S3',
+  lambda: 'λ',
+  elb: 'ELB',
+  nat: 'NAT',
+  eip: 'EIP',
+  elasticache: 'Cache',
+  ebs: 'EBS',
+  sagemaker: 'SageMaker',
+  secretsmanager: 'Secrets',
+  kms: 'KMS',
+  wafv2: 'WAF',
+  cloudtrail: 'CloudTrail',
+  ecr: 'ECR',
+  dynamodb: 'DDB',
+  bedrock: 'Bedrock',
+  codepipeline: 'Pipeline',
+};
+
 export default function KpiCards({ costs, resources, selectedRegions, refreshingCosts, onForceRefreshCosts }) {
   const mtdTotal = costs?.mtdTotal ?? 0;
   const forecastedTotal = costs?.forecastedTotal ?? 0;
   const remainingForecast =
     costs?.remainingForecast ?? Number(Math.max(0, forecastedTotal - mtdTotal).toFixed(2));
-  const budgetUsd = costs?.budgetUsd ?? Math.max(1000, Math.ceil((forecastedTotal * 1.15) / 100) * 100);
+  const budgetUsd = costs?.budgetUsd ?? Math.max(500, Math.ceil((forecastedTotal * 1.15) / 100) * 100);
+  const budgetLabel =
+    costs?.budgetSource === 'aws-budgets' && costs?.budgetName
+      ? `${costs.budgetName} ${formatUsd(budgetUsd)}`
+      : `Budget Target ${formatUsd(budgetUsd)}`;
   const dailyAvg = costs?.dailyAverage ?? 0;
   const topService = costs?.serviceBreakdown?.[0];
   const daysElapsed = costs?.daysElapsed ?? 1;
@@ -88,17 +114,30 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
     (sum, r) => sum + Number(r.estimatedHourlyUsd || 0),
     0
   );
-  const serviceBreakdownCounts = resources.reduce(
-    (acc, r) => {
+  const activeMonthlyEst = resources.reduce(
+    (sum, r) => sum + Number(r.estimatedMonthlyUsd || 0),
+    0
+  );
+
+  const serviceCountEntries = Object.entries(
+    resources.reduce((acc, r) => {
       acc[r.service] = (acc[r.service] || 0) + 1;
       return acc;
-    },
-    { ec2: 0, s3: 0, rds: 0, lambda: 0 }
-  );
+    }, {})
+  ).sort((a, b) => b[1] - a[1]);
 
   const budgetUtilizationPct =
     budgetUsd > 0 ? Math.min(100, Math.round((forecastedTotal / budgetUsd) * 100)) : 0;
   const overBudget = forecastedTotal > budgetUsd;
+
+  const forecastSourceLabel =
+    costs?.forecastSource === 'aws-cost-explorer'
+      ? 'Cost Explorer Forecast'
+      : costs?.forecastSource === 'recent-burn-projection'
+        ? `Recent Burn (~$${Number(costs?.recentBurnRate || 0).toFixed(2)}/d)`
+        : costs?.forecastSource === 'run-rate-fallback'
+          ? 'Run-Rate Projection'
+          : 'Simulated Trajectory';
 
   return (
     <div className="space-y-3">
@@ -157,7 +196,7 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
                 type="button"
                 onClick={onForceRefreshCosts}
                 disabled={refreshingCosts}
-                title="Bypass 1-hour cache and refresh Cost Explorer"
+                title="Bypass cache and refresh Cost Explorer & AWS Budgets"
                 className="rounded-md p-1 text-[var(--cp-muted)] transition hover:bg-zinc-800/60 hover:text-[#FF9900] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshingCosts ? 'animate-spin' : ''}`} />
@@ -189,9 +228,9 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
           </div>
 
           <div className="mt-3 space-y-1.5">
-            <div className="flex items-center justify-between font-mono text-[10px] text-[var(--cp-muted)]">
-              <span>Budget Target {formatUsd(budgetUsd)}</span>
-              <span className={overBudget ? 'font-semibold text-rose-400' : 'text-cyan-400'}>
+            <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--cp-muted)]">
+              <span className="truncate" title={budgetLabel}>{budgetLabel}</span>
+              <span className={`shrink-0 ${overBudget ? 'font-semibold text-rose-400' : 'text-cyan-400'}`}>
                 {budgetUtilizationPct}% paced
               </span>
             </div>
@@ -207,15 +246,9 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
             </div>
           </div>
 
-          <div className="mt-3 flex items-center justify-between border-t border-[var(--cp-border)] pt-2.5 text-xs">
-            <span className="text-[11px] text-[var(--cp-muted)]">
-              {costs?.forecastSource === 'aws-cost-explorer'
-                ? 'Cost Explorer Forecast'
-                : costs?.forecastSource === 'run-rate-fallback'
-                  ? 'Run-Rate Projection'
-                  : 'Simulated Trajectory'}
-            </span>
-            <span className="rounded-md bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] text-cyan-400 tabular-nums">
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--cp-border)] pt-2.5 text-xs">
+            <span className="truncate text-[11px] text-[var(--cp-muted)]">{forecastSourceLabel}</span>
+            <span className="shrink-0 rounded-md bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] text-cyan-400 tabular-nums">
               +{formatUsd(remainingForecast)} ({daysRemaining}d left)
             </span>
           </div>
@@ -236,7 +269,7 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
                   </span>
                 </p>
                 <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-400">
-                  {costs?.serviceBreakdown?.length || 4} Services
+                  {costs?.serviceBreakdown?.length || serviceCountEntries.length} Billed Services
                 </span>
               </div>
             </div>
@@ -246,34 +279,14 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
           </div>
 
           <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px]">
-            <span className="rounded bg-[#FF9900]/15 px-1.5 py-0.5 text-[#FF9900]">
-              {serviceBreakdownCounts.ec2} EC2
-            </span>
-            <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-indigo-300">
-              {serviceBreakdownCounts.ecs || 0} ECS
-            </span>
-            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-cyan-400">
-              {serviceBreakdownCounts.rds} RDS
-            </span>
-            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">
-              {serviceBreakdownCounts.s3} S3
-            </span>
-            <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-violet-400">
-              {serviceBreakdownCounts.lambda} λ
-            </span>
-            {(serviceBreakdownCounts.elb || 0) > 0 && (
-              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-300">
-                {serviceBreakdownCounts.elb} ELB
+            {serviceCountEntries.slice(0, 7).map(([svc, count]) => (
+              <span key={svc} className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-zinc-200">
+                {count} {SERVICE_SHORT_LABELS[svc] || svc.toUpperCase()}
               </span>
-            )}
-            {(serviceBreakdownCounts.elasticache || 0) > 0 && (
-              <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
-                {serviceBreakdownCounts.elasticache} Cache
-              </span>
-            )}
-            {(serviceBreakdownCounts.ebs || 0) > 0 && (
-              <span className="rounded bg-zinc-700/60 px-1.5 py-0.5 text-zinc-300">
-                {serviceBreakdownCounts.ebs} EBS
+            ))}
+            {serviceCountEntries.length > 7 && (
+              <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
+                +{serviceCountEntries.length - 7} more
               </span>
             )}
           </div>
@@ -345,7 +358,7 @@ export default function KpiCards({ costs, resources, selectedRegions, refreshing
           </span>
         </div>
         <span className="font-mono text-[11px] text-[var(--cp-muted)]">
-          Est. active fleet run-rate: ${(activeHourlyRunRate * 730).toFixed(2)}/mo
+          Est. active fleet run-rate: ${activeMonthlyEst.toFixed(2)}/mo
         </span>
       </div>
     </div>

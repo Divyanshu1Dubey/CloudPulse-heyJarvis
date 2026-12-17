@@ -1,14 +1,15 @@
 /**
  * Server-Sent Events (SSE) broadcaster for real-time resource state transitions,
- * inventory sync notifications, and mode changes.
+ * inventory sync notifications, and mode changes, with optional SQLite/Postgres event persistence.
  */
 export class SseEmitter {
-  constructor({ maxHistory = 50, heartbeatMs = 15_000 } = {}) {
+  constructor({ maxHistory = 50, heartbeatMs = 15_000, database = null } = {}) {
     this.clients = new Set();
     this.history = [];
     this.maxHistory = maxHistory;
     this.heartbeatMs = heartbeatMs;
     this.heartbeatTimer = null;
+    this.database = database;
   }
 
   startHeartbeat() {
@@ -23,7 +24,6 @@ export class SseEmitter {
       }
     }, this.heartbeatMs);
 
-    // Do not keep Node process alive solely for SSE heartbeats (clean test shutdown)
     this.heartbeatTimer.unref?.();
   }
 
@@ -73,6 +73,10 @@ export class SseEmitter {
       this.history.length = this.maxHistory;
     }
 
+    if (this.database) {
+      this.database.appendEvent(entry, data.accountId || 'default').catch(() => {});
+    }
+
     const serialized = JSON.stringify(entry);
     for (const res of this.clients) {
       this.#writeFrame(res, eventName, serialized);
@@ -80,8 +84,18 @@ export class SseEmitter {
     return entry;
   }
 
-  getRecentEvents(limit = 25) {
-    return this.history.slice(0, limit);
+  async getRecentEvents(limit = 25) {
+    if (this.history.length > 0) {
+      return this.history.slice(0, limit);
+    }
+    if (this.database) {
+      const dbEvents = await this.database.getRecentEvents(limit).catch(() => []);
+      if (dbEvents.length > 0) {
+        this.history = dbEvents.slice(0, this.maxHistory);
+        return dbEvents;
+      }
+    }
+    return [];
   }
 
   getClientCount() {

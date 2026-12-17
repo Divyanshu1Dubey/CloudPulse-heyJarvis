@@ -22,8 +22,15 @@ import {
   Network,
   Boxes,
   Share2,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  FileSearch,
+  Container,
+  Cpu,
+  Globe,
 } from 'lucide-react';
-import { PRODUCT_ORDER, PRODUCT_THEME, ProductBadge } from './ProductPortfolioCards.jsx';
+import { PRODUCT_ORDER, getWorkloadTheme, ProductBadge } from './ProductPortfolioCards.jsx';
 
 const SERVICE_META = {
   ec2: { label: 'EC2', icon: Server, badge: 'bg-[#FF9900]/15 text-[#FF9900] border-[#FF9900]/30' },
@@ -33,9 +40,16 @@ const SERVICE_META = {
   lambda: { label: 'Lambda', icon: Zap, badge: 'bg-violet-500/15 text-violet-400 border-violet-500/30' },
   elb: { label: 'ELB', icon: Share2, badge: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
   nat: { label: 'NAT', icon: Network, badge: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  eip: { label: 'Elastic IP', icon: Globe, badge: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
   elasticache: { label: 'ElastiCache', icon: Database, badge: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
   dynamodb: { label: 'DynamoDB', icon: Database, badge: 'bg-blue-500/15 text-blue-300 border-blue-500/30' },
   ebs: { label: 'EBS', icon: HardDrive, badge: 'bg-zinc-500/15 text-zinc-300 border-zinc-500/30' },
+  sagemaker: { label: 'SageMaker', icon: Cpu, badge: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30' },
+  secretsmanager: { label: 'Secrets', icon: Lock, badge: 'bg-yellow-500/15 text-yellow-300 border-yellow-500/30' },
+  kms: { label: 'KMS', icon: KeyRound, badge: 'bg-pink-500/15 text-pink-300 border-pink-500/30' },
+  wafv2: { label: 'WAFv2', icon: ShieldAlert, badge: 'bg-red-500/15 text-red-300 border-red-500/30' },
+  cloudtrail: { label: 'CloudTrail', icon: FileSearch, badge: 'bg-slate-500/15 text-slate-300 border-slate-500/30' },
+  ecr: { label: 'ECR', icon: Container, badge: 'bg-lime-500/15 text-lime-300 border-lime-500/30' },
   bedrock: { label: 'Bedrock', icon: Zap, badge: 'bg-purple-500/15 text-purple-300 border-purple-500/30' },
   codepipeline: { label: 'Pipeline', icon: Layers, badge: 'bg-teal-500/15 text-teal-300 border-teal-500/30' },
 };
@@ -118,6 +132,7 @@ function SortHeader({ label, column, sortBy, sortDir, onSort }) {
 export default function ResourceTable({
   resources,
   loading,
+  availableWorkloads = PRODUCT_ORDER,
   searchQuery,
   onSearchChange,
   productFilter = 'all',
@@ -148,21 +163,7 @@ export default function ResourceTable({
   }, []);
 
   const serviceCounts = useMemo(() => {
-    const counts = {
-      all: resources.length,
-      ec2: 0,
-      ecs: 0,
-      s3: 0,
-      rds: 0,
-      lambda: 0,
-      elb: 0,
-      nat: 0,
-      elasticache: 0,
-      dynamodb: 0,
-      ebs: 0,
-      bedrock: 0,
-      codepipeline: 0,
-    };
+    const counts = { all: resources.length };
     for (const r of resources) {
       counts[r.service] = (counts[r.service] || 0) + 1;
     }
@@ -170,21 +171,51 @@ export default function ResourceTable({
   }, [resources]);
 
   const visibleServicesFilter = useMemo(() => {
-    const core = ['all', 'ec2', 'ecs', 'rds', 's3', 'lambda'];
-    const extra = ['elb', 'nat', 'elasticache', 'dynamodb', 'ebs', 'bedrock', 'codepipeline'].filter(
-      (s) => (serviceCounts[s] || 0) > 0 || serviceFilter === s
-    );
-    return [...core, ...extra];
+    const allOrder = [
+      'ec2',
+      'ecs',
+      'rds',
+      's3',
+      'lambda',
+      'elb',
+      'nat',
+      'eip',
+      'elasticache',
+      'ebs',
+      'sagemaker',
+      'secretsmanager',
+      'kms',
+      'wafv2',
+      'cloudtrail',
+      'ecr',
+      'dynamodb',
+      'bedrock',
+      'codepipeline',
+    ];
+    const discovered = allOrder.filter((s) => (serviceCounts[s] || 0) > 0 || serviceFilter === s);
+    for (const svc of Object.keys(serviceCounts)) {
+      if (svc !== 'all' && !discovered.includes(svc)) discovered.push(svc);
+    }
+    return ['all', ...discovered];
   }, [serviceCounts, serviceFilter]);
 
-  const productCounts = useMemo(() => {
-    const counts = { all: resources.length, LeadX: 0, Voiz: 0, Kollect: 0, Extras: 0 };
+  const workloadList = useMemo(() => {
+    const set = new Set(availableWorkloads && availableWorkloads.length > 0 ? availableWorkloads : PRODUCT_ORDER);
     for (const r of resources) {
-      const pid = PRODUCT_ORDER.includes(r.product) ? r.product : 'Extras';
+      if (r.product) set.add(r.product);
+    }
+    return Array.from(set);
+  }, [availableWorkloads, resources]);
+
+  const productCounts = useMemo(() => {
+    const counts = { all: resources.length };
+    for (const w of workloadList) counts[w] = 0;
+    for (const r of resources) {
+      const pid = r.product || 'Extras';
       counts[pid] = (counts[pid] || 0) + 1;
     }
     return counts;
-  }, [resources]);
+  }, [resources, workloadList]);
 
   const discoveredRegions = useMemo(() => {
     return Array.from(new Set(resources.map((r) => r.region))).sort();
@@ -250,7 +281,7 @@ export default function ResourceTable({
     if (groupBy === 'flat') return [{ key: 'all', label: null, subtotalMonthly: 0, runningCount: 0, items: filteredResources }];
     const map = new Map();
     if (groupBy === 'product') {
-      for (const p of PRODUCT_ORDER) {
+      for (const p of workloadList) {
         if (productFilter === 'all' || productFilter === p) map.set(p, []);
       }
     }
@@ -281,7 +312,7 @@ export default function ResourceTable({
           items,
         };
       });
-  }, [filteredResources, groupBy, productFilter]);
+  }, [filteredResources, groupBy, productFilter, workloadList]);
 
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
@@ -378,7 +409,7 @@ export default function ResourceTable({
                 className="bg-transparent text-xs outline-none"
                 aria-label="Group resources by"
               >
-                <option value="product" className="bg-[#111114]">Group by Product</option>
+                <option value="product" className="bg-[#111114]">Group by Workload</option>
                 <option value="flat" className="bg-[#111114]">Flat List</option>
                 <option value="service" className="bg-[#111114]">Group by Service</option>
                 <option value="region" className="bg-[#111114]">Group by Region</option>
@@ -392,9 +423,9 @@ export default function ResourceTable({
         <div className="flex flex-wrap items-center gap-2">
           {onProductFilterChange && (
             <div className="cp-subcard flex flex-wrap items-center gap-1 rounded-xl p-1">
-              {['all', ...PRODUCT_ORDER].map((prod) => {
+              {['all', ...workloadList].map((prod) => {
                 const active = productFilter === prod;
-                const label = prod === 'all' ? 'All Products' : PRODUCT_THEME[prod]?.label || prod;
+                const label = prod === 'all' ? 'All Workloads' : getWorkloadTheme(prod).label || prod;
                 return (
                   <button
                     key={prod}
@@ -526,7 +557,7 @@ export default function ResourceTable({
           <thead>
             <tr className="border-b border-[var(--cp-border)] bg-[var(--cp-bg)]/50">
               <th className="px-4 py-3">
-                <SortHeader label="Product" column="product" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
+                <SortHeader label="Workload" column="product" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
               </th>
               <th className="px-4 py-3">
                 <SortHeader label="Status & Service" column="status" sortBy={sortBy} sortDir={sortDir} onSort={handleSort} />
@@ -566,7 +597,7 @@ export default function ResourceTable({
             ) : (
               groupedRows.map((group) => {
                 const isCollapsed = Boolean(group.label && collapsedGroups[group.key]);
-                const prodTheme = groupBy === 'product' ? PRODUCT_THEME[group.key] : null;
+                const prodTheme = groupBy === 'product' ? getWorkloadTheme(group.key) : null;
                 return (
                 <React.Fragment key={group.key}>
                   {group.label && (
@@ -753,25 +784,19 @@ export default function ResourceTable({
                                 value={itemProduct}
                                 disabled={reassigningKey === rowKey}
                                 onChange={(e) => handleInlineReassign(item, e.target.value)}
-                                title={
-                                  itemProduct === 'Extras'
-                                    ? 'Reassign Extras resource to LEADX, VOIZ, or KOLLECT'
-                                    : 'Reassign Product Tag'
-                                }
-                                aria-label={`Reassign product for ${item.name}`}
+                                title="Reassign Workload / Product Tag"
+                                aria-label={`Reassign workload for ${item.name}`}
                                 className={`rounded-lg border px-2 py-1 font-mono text-[11px] outline-none transition ${
-                                  itemProduct === 'Extras'
+                                  itemProduct === 'Extras' || itemProduct === 'Unassigned / Shared'
                                     ? 'border-[#FF9900]/50 bg-[#FF9900]/10 font-semibold text-[#FF9900] hover:bg-[#FF9900]/20'
                                     : 'cp-subcard text-zinc-300 hover:border-zinc-600'
                                 }`}
                               >
-                                {PRODUCT_ORDER.map((prod) => {
-                                  const label = PRODUCT_THEME[prod]?.label || prod;
+                                {workloadList.map((prod) => {
+                                  const label = getWorkloadTheme(prod).label || prod;
                                   return (
                                     <option key={prod} value={prod} className="bg-[#111114] text-zinc-100">
-                                      {itemProduct === 'Extras' && prod !== 'Extras'
-                                        ? `-> ${label}`
-                                        : label}
+                                      {label}
                                     </option>
                                   );
                                 })}

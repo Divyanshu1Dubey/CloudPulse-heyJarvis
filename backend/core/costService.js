@@ -6,6 +6,7 @@ import {
   GetCostAndUsageCommand,
   GetCostForecastCommand,
 } from '@aws-sdk/client-cost-explorer';
+import { BudgetsClient, DescribeBudgetsCommand } from '@aws-sdk/client-budgets';
 import { generateDemoCosts } from './demoData.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,18 +17,25 @@ function formatDateYYYYMMDD(date) {
 }
 
 /**
- * Wraps AWS Cost Explorer queries with a dual-layer (memory + persistent disk JSON)
- * TTL cache (default 1 hour) to eliminate throttling and unnecessary $0.01/call charges.
+ * Wraps AWS Cost Explorer & AWS Budgets queries with dual-layer (memory + SQLite/Postgres DB
+ * or fallback JSON) caching to eliminate throttling and unnecessary $0.01/call charges.
  */
 export class CostService {
   constructor({
     ttlSeconds = Number(process.env.COST_CACHE_TTL_SECONDS || 3600),
     cacheFilePath = DEFAULT_CACHE_FILE,
+    database = null,
     ceClientFactory = null,
+    budgetsClientFactory = null,
   } = {}) {
     this.ttlMs = Math.max(10, ttlSeconds) * 1000;
     this.cacheFilePath = cacheFilePath;
+    this.database = database;
+    this.customCeFactory = Boolean(ceClientFactory);
     this.ceClientFactory = ceClientFactory || (() => new CostExplorerClient({ region: 'us-east-1' }));
+    this.budgetsClientFactory =
+      budgetsClientFactory ||
+      (this.customCeFactory ? null : () => new BudgetsClient({ region: 'us-east-1' }));
     this.memoryCache = new Map();
     this.diskLoaded = false;
   }
@@ -41,7 +49,7 @@ export class CostService {
     const scope = excludeCredits ? 'gross' : 'net';
     const cacheKey = demoMode ? `demo:${scope}` : `live:${accountId || 'default'}:${scope}`;
 
-    await this.#ensureDiskCacheLoaded();
+    await this.#ensureCacheLoaded(cacheKey);
 
     if (!forceRefresh) {
       const cached = this.memoryCache.get(cacheKey);
@@ -55,13 +63,27 @@ export class CostService {
     }
 
     const payload = demoMode
-      ? { ...generateDemoCosts(), excludeCredits }
-      : await this.#fetchLiveAwsCosts({ excludeCredits });
+      ? {
+          ...generateDemoCosts(),
+          excludeCredits,
+          budgetName: 'Demo Organization Monthly Budget',
+          budgetSource: 'demo-simulated',
+        }
+      : await this.#fetchLiveAwsCosts({ accountId, excludeCredits });
+
     const cachedAt = Date.now();
     const expiresAt = cachedAt + this.ttlMs;
 
     this.memoryCache.set(cacheKey, { cachedAt, expiresAt, payload });
-    await this.#persistDiskCache();
+    await this.#persistCache({
+      cacheKey,
+      accountId,
+      mode: demoMode ? 'demo' : 'live',
+      excludeCredits,
+      cachedAt,
+      expiresAt,
+      payload,
+    });
 
     return this.#withCacheMetadata(payload, {
       hit: false,
@@ -72,6 +94,9 @@ export class CostService {
 
   async clearCache() {
     this.memoryCache.clear();
+    if (this.database) {
+      await this.database.deleteCostSnapshots().catch(() => {});
+    }
     try {
       await fs.unlink(this.cacheFilePath);
     } catch {
@@ -96,7 +121,39 @@ export class CostService {
     };
   }
 
-  async #fetchLiveAwsCosts({ excludeCredits = true } = {}) {
+  async #fetchAwsBudget(accountId) {
+    if (!this.budgetsClientFactory || !accountId || accountId === 'default' || accountId === 'demo') {
+      return null;
+    }
+    try {
+      const client = this.budgetsClientFactory();
+      const resp = await client.send(
+        new DescribeBudgetsCommand({ AccountId: accountId, MaxResults: 20 }),
+        { abortSignal: AbortSignal.timeout(5000) }
+      );
+      const costBudget = (resp.Budgets || []).find(
+        (b) => b.BudgetType === 'COST' && Number(b.BudgetLimit?.Amount) > 0
+      );
+      if (!costBudget) return null;
+      return {
+        budgetUsd: Number(Number(costBudget.BudgetLimit.Amount).toFixed(2)),
+        budgetName: costBudget.BudgetName || 'AWS Budget',
+        budgetSource: 'aws-budgets',
+        budgetActualSpend:
+          costBudget.CalculatedSpend?.ActualSpend?.Amount !== undefined
+            ? Number(Number(costBudget.CalculatedSpend.ActualSpend.Amount).toFixed(2))
+            : null,
+        budgetForecastedSpend:
+          costBudget.CalculatedSpend?.ForecastedSpend?.Amount !== undefined
+            ? Number(Number(costBudget.CalculatedSpend.ForecastedSpend.Amount).toFixed(2))
+            : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async #fetchLiveAwsCosts({ accountId = 'default', excludeCredits = true } = {}) {
     const client = this.ceClientFactory();
     const now = new Date();
     const year = now.getUTCFullYear();
@@ -140,6 +197,34 @@ export class CostService {
       throw wrapped;
     }
 
+    // Fetch regional cost breakdown in parallel when using real AWS client (non-blocking)
+    const regionBreakdownPromise = this.customCeFactory
+      ? Promise.resolve([])
+      : client
+          .send(
+            new GetCostAndUsageCommand({
+              TimePeriod: { Start: periodStart, End: tomorrowStr },
+              Granularity: 'MONTHLY',
+              Metrics: ['UnblendedCost'],
+              GroupBy: [{ Type: 'DIMENSION', Key: 'REGION' }],
+              ...(creditFilter ? { Filter: creditFilter } : {}),
+            }),
+            { abortSignal: AbortSignal.timeout(6000) }
+          )
+          .then((resp) => {
+            const groups = resp.ResultsByTime?.[0]?.Groups || [];
+            return groups
+              .map((g) => ({
+                region: g.Keys?.[0] || 'global',
+                cost: Number(Number(g.Metrics?.UnblendedCost?.Amount || 0).toFixed(2)),
+              }))
+              .filter((r) => Math.abs(r.cost) >= 0.01)
+              .sort((a, b) => b.cost - a.cost);
+          })
+          .catch(() => []);
+
+    const budgetPromise = this.#fetchAwsBudget(accountId);
+
     const dailySpend = [];
     const serviceTotals = {};
     let mtdTotal = 0;
@@ -153,16 +238,15 @@ export class CostService {
         const serviceName = group.Keys?.[0] || 'Other';
         const amount = Number(group.Metrics?.UnblendedCost?.Amount || 0);
         if (Math.abs(amount) >= 0.0001) {
-          const rounded = Number(amount.toFixed(2));
+          const rounded = Number(amount.toFixed(3));
           if (rounded !== 0) {
-            dayServices[serviceName] = Number(((dayServices[serviceName] || 0) + rounded).toFixed(2));
+            dayServices[serviceName] = Number(((dayServices[serviceName] || 0) + rounded).toFixed(3));
           }
           serviceTotals[serviceName] = (serviceTotals[serviceName] || 0) + amount;
           daySum += amount;
         }
       }
 
-      // Include ungrouped total if AWS returned Total without Groups
       if ((dayBucket.Groups || []).length === 0 && dayBucket.Total?.UnblendedCost?.Amount) {
         daySum = Number(dayBucket.Total.UnblendedCost.Amount);
       }
@@ -173,6 +257,7 @@ export class CostService {
         date,
         label: date.slice(5),
         total: roundedDaySum,
+        estimated: Boolean(dayBucket.Estimated),
         services: dayServices,
       });
     }
@@ -184,9 +269,24 @@ export class CostService {
         ? dailySpend[dailySpend.length - 2].total
         : dailySpend[0]?.total || 0;
 
-    // Forecast remaining month spend via Cost Explorer; gracefully fall back if insufficient baseline
-    let forecastedTotal = Number(Math.max(0, dailyAverage * daysInMonth).toFixed(2));
-    let forecastSource = 'run-rate-fallback';
+    // Smart baseline: if spend started mid-month (like newly deployed staging stack), use active burn rate
+    const activeDays = dailySpend.filter((d) => Math.abs(d.total) > 0.05);
+    const recentActive = activeDays.slice(-3);
+    const recentBurnRate =
+      recentActive.length > 0
+        ? recentActive.reduce((s, d) => s + d.total, 0) / recentActive.length
+        : dailyAverage;
+    const remainingDays = Math.max(0, daysInMonth - currentDay);
+
+    let forecastedTotal = Number(Math.max(mtdTotal, mtdTotal + recentBurnRate * remainingDays).toFixed(2));
+    let forecastSource =
+      recentActive.length > 0 && recentBurnRate > dailyAverage * 1.25
+        ? 'recent-burn-projection'
+        : 'run-rate-fallback';
+    if (recentActive.length === 0) {
+      forecastedTotal = Number(Math.max(0, dailyAverage * daysInMonth).toFixed(2));
+      forecastSource = 'run-rate-fallback';
+    }
 
     if (todayStr < nextMonthStartStr) {
       try {
@@ -207,9 +307,11 @@ export class CostService {
           forecastSource = 'aws-cost-explorer';
         }
       } catch {
-        // Common on day 1-2 or brand new accounts (DataUnavailableException); use run-rate fallback
+        // Common on brand-new workloads / sparse months (DataUnavailableException)
       }
     }
+
+    const [regionBreakdown, awsBudget] = await Promise.all([regionBreakdownPromise, budgetPromise]);
 
     const grossPositiveTotal = Object.values(serviceTotals)
       .filter((v) => v > 0)
@@ -230,7 +332,12 @@ export class CostService {
       .sort((a, b) => b.cost - a.cost);
 
     const remainingForecast = Number(Math.max(0, forecastedTotal - mtdTotal).toFixed(2));
-    const budgetUsd = Number(process.env.MONTHLY_BUDGET_USD || Math.max(1000, Math.ceil((forecastedTotal * 1.15) / 100) * 100));
+    const budgetUsd =
+      awsBudget?.budgetUsd ??
+      Number(
+        process.env.MONTHLY_BUDGET_USD ||
+          Math.max(500, Math.ceil((forecastedTotal * 1.15) / 100) * 100)
+      );
 
     return {
       currency: 'USD',
@@ -241,17 +348,30 @@ export class CostService {
       forecastedTotal,
       remainingForecast,
       budgetUsd,
+      budgetName: awsBudget?.budgetName || (process.env.MONTHLY_BUDGET_USD ? 'Configured Env Budget' : 'Estimated Target'),
+      budgetSource: awsBudget?.budgetSource || (process.env.MONTHLY_BUDGET_USD ? 'env-config' : 'auto-target'),
       forecastSource,
       dailyAverage,
+      recentBurnRate: Number(recentBurnRate.toFixed(2)),
       previousDaySpend,
       daysElapsed: currentDay,
       daysInMonth,
       dailySpend,
       serviceBreakdown,
+      regionBreakdown,
     };
   }
 
-  async #ensureDiskCacheLoaded() {
+  async #ensureCacheLoaded(cacheKey) {
+    if (this.database) {
+      if (this.memoryCache.has(cacheKey)) return;
+      const snapshot = await this.database.getCostSnapshot(cacheKey).catch(() => null);
+      if (snapshot && snapshot.expiresAt > Date.now()) {
+        this.memoryCache.set(cacheKey, snapshot);
+      }
+      return;
+    }
+
     if (this.diskLoaded) return;
     this.diskLoaded = true;
     try {
@@ -264,17 +384,32 @@ export class CostService {
         }
       }
     } catch {
-      // Cache file does not exist yet on first run
+      // Cache file does not exist yet
     }
   }
 
-  async #persistDiskCache() {
+  async #persistCache({ cacheKey, accountId, mode, excludeCredits, cachedAt, expiresAt, payload }) {
+    if (this.database) {
+      await this.database
+        .saveCostSnapshot({
+          cacheKey,
+          accountId,
+          mode,
+          excludeCredits,
+          cachedAt,
+          expiresAt,
+          payload,
+        })
+        .catch(() => {});
+      return;
+    }
+
     try {
       await fs.mkdir(path.dirname(this.cacheFilePath), { recursive: true });
       const serializable = Object.fromEntries(this.memoryCache.entries());
       await fs.writeFile(this.cacheFilePath, JSON.stringify(serializable, null, 2), 'utf8');
     } catch {
-      // Non-fatal if filesystem is read-only; memory cache remains active
+      // Non-fatal if filesystem is read-only
     }
   }
 }

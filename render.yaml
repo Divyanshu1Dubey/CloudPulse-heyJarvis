@@ -37,6 +37,8 @@ services:
       - key: VITE_API_BASE_URL
         value: ""
       # Optional Render Dashboard environment variables:
+      # - DATABASE_URL (Render PostgreSQL / Neon connection string for persistent storage across deploys)
+      # - SQLITE_DB_PATH (e.g. /opt/render/project/src/backend/data/cloudpulse.db if using a Render Persistent Disk)
       # - AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (least-privilege IAM user; see iam-policy.json)
       # - OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY (unlocks AWS Learning Center chatbot)
-      # - MONTHLY_BUDGET_USD (optional monthly budget target for the EOM forecast bar)
+      # - MONTHLY_BUDGET_USD (optional fallback monthly budget if AWS Budgets is not configured)

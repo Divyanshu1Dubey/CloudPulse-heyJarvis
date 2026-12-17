@@ -99,26 +99,55 @@ export class PluginRegistry {
       }
     });
 
+    const supplementalServices = [
+      'ecs',
+      'elb',
+      'nat',
+      'eip',
+      'elasticache',
+      'dynamodb',
+      'ebs',
+      'sagemaker',
+      'secretsmanager',
+      'kms',
+      'wafv2',
+      'cloudtrail',
+      'ecr',
+      'bedrock',
+      'codepipeline',
+    ];
     const wantsSupplemental =
       services.length === 0 ||
-      services.some((s) =>
-        ['ecs', 'elb', 'nat', 'elasticache', 'dynamodb', 'ebs', 'bedrock', 'codepipeline'].includes(s)
-      );
+      services.some((s) => supplementalServices.includes(s));
     if (wantsSupplemental) {
       try {
-        const infra = await listSupplementalInfraResources({ regions, demoMode, mockStore });
+        const infraResp = await listSupplementalInfraResources({ regions, demoMode, mockStore });
+        const infraItems = Array.isArray(infraResp) ? infraResp : infraResp?.items || [];
+        const infraErrors = Array.isArray(infraResp) ? [] : infraResp?.errors || [];
         const filteredInfra =
-          services.length === 0 ? infra : infra.filter((item) => services.includes(item.service));
+          services.length === 0 ? infraItems : infraItems.filter((item) => services.includes(item.service));
         resources.push(...filteredInfra);
-      } catch {
-        // Non-fatal if supplemental infra discovery is unavailable
+        if (infraErrors.length > 0) {
+          const relevantErrors =
+            services.length === 0
+              ? infraErrors
+              : infraErrors.filter((e) => services.includes(e.service));
+          errors.push(...relevantErrors);
+        }
+      } catch (err) {
+        errors.push({
+          service: 'infra',
+          message: err?.message || 'Failed to query supplemental AWS services',
+        });
       }
     }
 
     resources.sort((a, b) => a.service.localeCompare(b.service) || a.name.localeCompare(b.name));
     return {
       resources: resources.map((res) =>
-        this.productClassifier.classifyResource(enrichResourceWithCost(res))
+        this.productClassifier.classifyResource(enrichResourceWithCost(res), {
+          dynamicMode: !demoMode,
+        })
       ),
       errors,
     };

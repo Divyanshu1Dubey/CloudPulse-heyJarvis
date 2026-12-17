@@ -16,6 +16,8 @@ import {
   detectLearningLlmConfig,
 } from '../core/learningCenter.js';
 import { ProductClassifier } from '../core/productClassifier.js';
+import { CloudPulseDatabase } from '../core/database.js';
+import { TelemetryService } from '../core/telemetryService.js';
 
 function startTestServer(app) {
   return new Promise((resolve) => {
@@ -452,5 +454,146 @@ test('ProductClassifier maps LeadX/Kollect/Voiz/Extras and supports Reassign Pro
     srv.server.close();
     await fs.unlink(tmpOverrides).catch(() => {});
     await fs.unlink(tmpCostFile).catch(() => {});
+  }
+});
+
+test('CloudPulseDatabase persists snapshots, dynamic workloads reconcile Cost Explorer, and /api/sync + metrics work', async () => {
+  const db = new CloudPulseDatabase({ sqlitePath: ':memory:' });
+  await db.init();
+
+  const classifier = new ProductClassifier({ database: db });
+  const costSvc = new CostService({
+    ttlSeconds: 3600,
+    database: db,
+    ceClientFactory: () => ({
+      async send(cmd) {
+        if (cmd.constructor.name === 'GetCostAndUsageCommand') {
+          return {
+            ResultsByTime: [
+              {
+                TimePeriod: { Start: '2026-12-16' },
+                Groups: [
+                  { Keys: ['AWS Key Management Service'], Metrics: { UnblendedCost: { Amount: '0.41' } } },
+                  { Keys: ['Amazon Relational Database Service'], Metrics: { UnblendedCost: { Amount: '0.15' } } },
+                ],
+              },
+            ],
+          };
+        }
+        return { Total: { Amount: '0' } };
+      },
+    }),
+    budgetsClientFactory: () => ({
+      async send() {
+        return {
+          Budgets: [
+            {
+              BudgetType: 'COST',
+              BudgetName: 'My Monthly Cost Budget',
+              BudgetLimit: { Amount: '500.0', Unit: 'USD' },
+            },
+          ],
+        };
+      },
+    }),
+  });
+
+  // Reconcile dynamic workloads without fabricating Lambda spend
+  const sampleResources = [
+    {
+      id: 'heyjarvis-staging',
+      name: 'heyjarvis-staging',
+      service: 'rds',
+      serviceName: 'RDS',
+      type: 'db.t4g.micro (postgres)',
+      region: 'us-east-2',
+      status: 'available',
+      tags: { Application: 'heyjarvis', Environment: 'staging' },
+      estimatedMonthlyUsd: 13.98,
+      estimatedHourlyUsd: 0.016,
+    },
+    {
+      id: 'heyjarvis-staging-metrics-scraper',
+      name: 'heyjarvis-staging-metrics-scraper',
+      service: 'lambda',
+      serviceName: 'Lambda',
+      type: 'python3.12 (128 MB)',
+      region: 'us-east-2',
+      status: 'Active',
+      tags: { Application: 'heyjarvis', Environment: 'staging' },
+      estimatedMonthlyUsd: 0,
+      estimatedHourlyUsd: 0,
+    },
+    {
+      id: 'kms-key-1',
+      name: 'alias/audit-key',
+      service: 'kms',
+      serviceName: 'KMS',
+      type: 'Customer Managed Key',
+      region: 'us-east-2',
+      status: 'active',
+      tags: {},
+      estimatedMonthlyUsd: 1.0,
+      estimatedHourlyUsd: 0.0014,
+    },
+  ];
+
+  const liveCosts = await costSvc.getCosts({ demoMode: false, accountId: '333970345596' });
+  assert.equal(liveCosts.budgetUsd, 500);
+  assert.equal(liveCosts.budgetName, 'My Monthly Cost Budget');
+  assert.equal(liveCosts.budgetSource, 'aws-budgets');
+
+  const summary = classifier.summarizeByProduct({
+    resources: sampleResources,
+    costData: liveCosts,
+    demoMode: false,
+  });
+  assert.equal(summary.groupingMode, 'workload');
+  assert.equal(summary.totalMtd, 0.56);
+  const heyjarvisBucket = summary.products.find((p) => p.id === 'heyjarvis-staging');
+  assert.ok(heyjarvisBucket);
+  const lambdaLine = heyjarvisBucket.services.find((s) => s.serviceId === 'lambda');
+  assert.equal(lambdaLine?.mtdCost, 0, 'Zero-billed Lambda must not receive fabricated Cost Explorer spend');
+
+  const sse = new SseEmitter({ heartbeatMs: 60_000, database: db });
+  const app = await createApp({
+    initialDemoMode: true,
+    defaultRegions: ['us-east-1', 'us-west-2', 'eu-west-1', 'ap-south-1'],
+    database: db,
+    costService: costSvc,
+    sseEmitter: sse,
+    productClassifier: classifier,
+    telemetryService: new TelemetryService({ database: db }),
+    learningService: createLearningService({ env: {} }),
+    credentialDetector: async () => ({ detected: false, accountId: null, source: 'test' }),
+  });
+
+  const srv = await startTestServer(app);
+  try {
+    const syncRes = await fetch(`${srv.baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ regions: ['us-east-1', 'ap-south-1'] }),
+    });
+    assert.equal(syncRes.status, 200);
+    const syncData = await syncRes.json();
+    assert.ok(syncData.resources.length >= 1);
+    assert.ok(syncData.db.counts.resources >= 1);
+    assert.ok(syncData.db.counts.syncRuns >= 1);
+
+    const dbRes = await fetch(`${srv.baseUrl}/api/db/status`);
+    assert.equal(dbRes.status, 200);
+    const dbJson = await dbRes.json();
+    assert.equal(dbJson.engine, 'SQLite (sql.js)');
+
+    const metricsRes = await fetch(`${srv.baseUrl}/api/resources/ec2/i-0a84f3c219b7d401e/metrics?region=us-east-1`);
+    assert.equal(metricsRes.status, 200);
+    const metricsJson = await metricsRes.json();
+    assert.equal(metricsJson.supported, true);
+    assert.ok(metricsJson.metrics.length >= 1);
+  } finally {
+    sse.stopHeartbeat();
+    srv.server.close();
+    await db.close();
   }
 });

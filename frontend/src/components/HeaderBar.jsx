@@ -12,6 +12,8 @@ import {
   Sparkles,
   LayoutDashboard,
   GraduationCap,
+  Database,
+  Radar,
 } from 'lucide-react';
 
 function CloudPulseAwsLogo() {
@@ -64,6 +66,9 @@ export default function HeaderBar({
   availableRegions,
   selectedRegions,
   onChangeRegions,
+  onDiscoverRegions,
+  discoveringRegions = false,
+  dbStatus = null,
   accountFilter,
   onChangeAccountFilter,
   availableEnvs,
@@ -237,6 +242,15 @@ export default function HeaderBar({
                   : 'Search Mode'}
               </strong>
             </span>
+            {dbStatus?.engine && (
+              <span
+                className="hidden items-center gap-1 rounded border border-zinc-800 bg-zinc-900/80 px-1.5 py-0.5 text-[10px] text-zinc-300 2xl:inline-flex"
+                title={`Persisted in ${dbStatus.engine} (${dbStatus.location || 'local'})`}
+              >
+                <Database className="h-3 w-3 text-cyan-400" />
+                <span>{dbStatus.engine}</span>
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -332,15 +346,29 @@ export default function HeaderBar({
 
             {regionOpen && (
               <div className="absolute left-0 z-50 mt-2 w-64 rounded-xl border border-zinc-700/90 bg-[#111114] p-2 shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
-                <div className="mb-2 flex items-center justify-between border-b border-zinc-800 px-2 pb-2">
+                <div className="mb-2 flex items-center justify-between gap-2 border-b border-zinc-800 px-2 pb-2">
                   <span className="text-xs font-semibold text-zinc-200">Active AWS Regions</span>
-                  <button
-                    type="button"
-                    onClick={() => onChangeRegions(availableRegions)}
-                    className="text-[11px] font-medium text-[#FF9900] hover:underline"
-                  >
-                    Select All
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {onDiscoverRegions && (
+                      <button
+                        type="button"
+                        disabled={discoveringRegions}
+                        onClick={onDiscoverRegions}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:underline disabled:opacity-50"
+                        title="Scan AWS regions with active resources"
+                      >
+                        <Radar className={`h-3 w-3 ${discoveringRegions ? 'animate-spin' : ''}`} />
+                        <span>{discoveringRegions ? 'Scanning...' : 'Auto-Detect'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onChangeRegions(availableRegions)}
+                      className="text-[11px] font-medium text-[#FF9900] hover:underline"
+                    >
+                      Select All
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-1">
                   {availableRegions.map((region) => {

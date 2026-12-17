@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   X,
   ExternalLink,
@@ -11,9 +11,11 @@ import {
   Cpu,
   Activity,
   DollarSign,
+  RefreshCw,
 } from 'lucide-react';
+import { fetchResourceMetrics } from '../api/client.js';
 import { StatusBadge, formatUptime } from './ResourceTable.jsx';
-import { PRODUCT_ORDER, PRODUCT_THEME, ProductBadge } from './ProductPortfolioCards.jsx';
+import { PRODUCT_ORDER, getWorkloadTheme, ProductBadge } from './ProductPortfolioCards.jsx';
 
 function buildAwsConsoleUrl(resource) {
   if (!resource) return null;
@@ -22,6 +24,10 @@ function buildAwsConsoleUrl(resource) {
   switch (resource.service) {
     case 'ec2':
       return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#InstanceDetails:instanceId=${id}`;
+    case 'ebs':
+      return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#VolumeDetails:volumeId=${id}`;
+    case 'eip':
+      return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#Addresses:`;
     case 's3':
       return `https://s3.console.aws.amazon.com/s3/buckets/${id}?region=${r}`;
     case 'rds':
@@ -34,20 +40,84 @@ function buildAwsConsoleUrl(resource) {
       return `https://${r}.console.aws.amazon.com/ecs/v2/clusters?region=${r}`;
     case 'elb':
       return `https://${r}.console.aws.amazon.com/ec2/home?region=${r}#LoadBalancers:`;
+    case 'elasticache':
+      return `https://${r}.console.aws.amazon.com/elasticache/home?region=${r}#/redis`;
+    case 'dynamodb':
+      return `https://${r}.console.aws.amazon.com/dynamodbv2/home?region=${r}#table?name=${id}`;
+    case 'sagemaker':
+      return `https://${r}.console.aws.amazon.com/sagemaker/home?region=${r}#/studio`;
+    case 'secretsmanager':
+      return `https://${r}.console.aws.amazon.com/secretsmanager/secret?name=${id}&region=${r}`;
+    case 'kms':
+      return `https://${r}.console.aws.amazon.com/kms/home?region=${r}#/kms/keys/${id}`;
+    case 'wafv2':
+      return `https://${r}.console.aws.amazon.com/wafv2/homev2/web-acls?region=${r}`;
+    case 'cloudtrail':
+      return `https://${r}.console.aws.amazon.com/cloudtrailv2/home?region=${r}#/trails`;
+    case 'ecr':
+      return `https://${r}.console.aws.amazon.com/ecr/repositories?region=${r}`;
     default:
       return null;
   }
+}
+
+function formatMetricValue(val, unitSuffix = '') {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+  const num = Number(val);
+  if (unitSuffix === ' B') {
+    if (num >= 1024 ** 3) return `${(num / 1024 ** 3).toFixed(2)} GB`;
+    if (num >= 1024 ** 2) return `${(num / 1024 ** 2).toFixed(1)} MB`;
+    if (num >= 1024) return `${(num / 1024).toFixed(1)} KB`;
+    return `${Math.round(num)} B`;
+  }
+  return `${Number.isInteger(num) ? num : num.toFixed(2)}${unitSuffix}`;
 }
 
 export default function ResourceDrawer({
   resource,
   demoMode,
   events = [],
+  availableWorkloads = PRODUCT_ORDER,
   onClose,
   onOpenActionModal,
   onReassignProduct,
 }) {
   const [copiedKey, setCopiedKey] = useState(null);
+  const [telemetry, setTelemetry] = useState(null);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+
+  const loadMetrics = useCallback(
+    async (forceRefresh = false) => {
+      if (!resource) return;
+      setLoadingMetrics(true);
+      try {
+        const data = await fetchResourceMetrics({
+          service: resource.service,
+          id: resource.id,
+          region: resource.region,
+          forceRefresh,
+        });
+        setTelemetry(data);
+      } catch (err) {
+        setTelemetry({
+          supported: false,
+          source: 'error',
+          error: err.message,
+          metrics: [],
+        });
+      } finally {
+        setLoadingMetrics(false);
+      }
+    },
+    [resource]
+  );
+
+  useEffect(() => {
+    setTelemetry(null);
+    if (resource) {
+      loadMetrics(false);
+    }
+  }, [resource, loadMetrics]);
 
   useEffect(() => {
     if (!resource) return;
@@ -72,11 +142,10 @@ export default function ResourceDrawer({
   const isTransitional = ['pending', 'stopping', 'rebooting', 'starting', 'modifying'].includes(
     lowerStatus
   );
-  const dailyEst = Number(resource.estimatedMonthlyUsd || 0) / 30;
-  const sevenDaySeries = [0.92, 0.98, 1.0, 1.03, 0.99, 1.01, 1.0].map((m) =>
-    Number((dailyEst * m).toFixed(2))
+
+  const workloadOptions = Array.from(
+    new Set([...(availableWorkloads || []), resource.product || 'Extras'])
   );
-  const maxBar = Math.max(0.01, ...sevenDaySeries);
 
   function copyValue(label, value) {
     navigator.clipboard?.writeText(String(value));
@@ -136,22 +205,22 @@ export default function ResourceDrawer({
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
-          {/* Quick Actions, Reassign Product & AWS Console Link */}
+          {/* Quick Actions, Reassign Workload & AWS Console Link */}
           <div className="flex flex-wrap items-center gap-2">
             {onReassignProduct && (
               <div className="cp-subcard inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Product:
+                  Workload:
                 </span>
                 <select
                   value={resource.product || 'Extras'}
                   onChange={(e) => onReassignProduct(resource, e.target.value)}
                   className="bg-transparent font-mono text-xs font-semibold text-[#FF9900] outline-none"
-                  aria-label="Reassign Product Tag"
+                  aria-label="Reassign Workload Tag"
                 >
-                  {PRODUCT_ORDER.map((prod) => (
+                  {workloadOptions.map((prod) => (
                     <option key={prod} value={prod} className="bg-[#111114] text-zinc-100">
-                      {PRODUCT_THEME[prod]?.label || prod}
+                      {getWorkloadTheme(prod).label || prod}
                     </option>
                   ))}
                 </select>
@@ -203,17 +272,29 @@ export default function ResourceDrawer({
             )}
           </div>
 
-          {/* 7-Day Est. Run-Rate Cost & Uptime */}
+          {/* Estimated Run-Rate & Real CloudWatch Telemetry */}
           <div className="cp-subcard rounded-xl p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-[var(--cp-muted)]">
                 <DollarSign className="h-3.5 w-3.5 text-[#FF9900]" />
-                <span>Estimated Run-Rate &amp; 7D Profile</span>
+                <span>Est. Run-Rate &amp; Live CloudWatch</span>
               </div>
-              <span className="font-mono text-[11px] text-[var(--cp-muted)]">
-                Uptime: {formatUptime(resource.launchTime, resource.status, Date.now())}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[11px] text-[var(--cp-muted)]">
+                  Uptime: {formatUptime(resource.launchTime, resource.status, Date.now())}
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingMetrics}
+                  onClick={() => loadMetrics(true)}
+                  title="Fetch fresh CloudWatch metrics"
+                  className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-[#FF9900] disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingMetrics ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
             </div>
+
             <div className="mt-3 flex items-end justify-between gap-4">
               <div>
                 <div className="font-mono text-xl font-bold text-[#FF9900] tabular-nums">
@@ -228,59 +309,72 @@ export default function ResourceDrawer({
                   </div>
                 )}
               </div>
-              <div className="flex h-10 items-end gap-1">
-                {sevenDaySeries.map((val, idx) => (
-                  <div
-                    key={idx}
-                    title={`Day -${6 - idx}: $${val.toFixed(2)}`}
-                    className="w-3 rounded-t bg-[#FF9900]/80"
-                    style={{ height: `${Math.max(18, Math.round((val / maxBar) * 100))}%` }}
-                  />
-                ))}
-              </div>
+              {telemetry?.source && (
+                <span className="rounded-md border border-zinc-800 bg-[#09090B] px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+                  {telemetry.source}
+                </span>
+              )}
             </div>
-            {/* Simulated / Telemetry CPU & Memory Sparkline */}
-            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-zinc-800/80 pt-3">
-              <div>
-                <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                  <span>CPU Utilization</span>
-                  <span className="text-cyan-400">
-                    {['running', 'available', 'active'].includes(lowerStatus) ? '38%' : '0%'}
-                  </span>
+
+            {/* Real CloudWatch Telemetry */}
+            <div className="mt-3 border-t border-zinc-800/80 pt-3">
+              {loadingMetrics && !telemetry ? (
+                <div className="py-2 font-mono text-[11px] text-zinc-400">
+                  Querying AWS CloudWatch metrics in {resource.region}...
                 </div>
-                <div className="mt-1 flex h-4 items-end gap-0.5">
-                  {(['running', 'available', 'active'].includes(lowerStatus)
-                    ? [26, 34, 42, 31, 48, 39, 35, 38]
-                    : [4, 4, 4, 4, 4, 4, 4, 4]
-                  ).map((pct, i) => (
-                    <div
-                      key={i}
-                      className="flex-1 rounded-t bg-cyan-500/70"
-                      style={{ height: `${pct}%` }}
-                    />
-                  ))}
+              ) : telemetry?.supported && telemetry.metrics?.length > 0 ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {telemetry.metrics.map((m, idx) => {
+                    const pts = m.datapoints || [];
+                    const maxPt = Math.max(1, ...pts.map((p) => Number(p.value || 0)));
+                    const accent = idx === 0 ? 'text-cyan-400' : 'text-indigo-300';
+                    const barColor = idx === 0 ? 'bg-cyan-500/75' : 'bg-indigo-400/75';
+                    return (
+                      <div key={m.key} className="rounded-lg border border-zinc-800/70 bg-[#09090B]/60 p-2.5">
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-zinc-400">
+                          <span className="truncate" title={`${m.namespace} · ${m.metricName}`}>
+                            {m.label}
+                          </span>
+                          <span className={`font-semibold ${accent}`}>
+                            {formatMetricValue(m.latestValue, m.unitSuffix)}
+                          </span>
+                        </div>
+                        {pts.length > 0 ? (
+                          <>
+                            <div className="mt-1.5 flex h-6 items-end gap-0.5">
+                              {pts.map((p, i) => {
+                                const hPct = Math.max(8, Math.round((Number(p.value || 0) / maxPt) * 100));
+                                return (
+                                  <div
+                                    key={i}
+                                    title={`${new Date(p.timestamp).toLocaleTimeString()}: ${formatMetricValue(p.value, m.unitSuffix)}`}
+                                    className={`flex-1 rounded-t ${barColor}`}
+                                    style={{ height: `${hPct}%` }}
+                                  />
+                                );
+                              })}
+                            </div>
+                            <div className="mt-1 flex justify-between font-mono text-[9px] text-zinc-500">
+                              <span>avg {formatMetricValue(m.avgValue, m.unitSuffix)}</span>
+                              <span>max {formatMetricValue(m.maxValue, m.unitSuffix)}</span>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="mt-1.5 font-mono text-[10px] text-zinc-500">
+                            {m.error ? `Error: ${m.error}` : 'No CloudWatch datapoints in window'}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
-              <div>
-                <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                  <span>Memory Pressure</span>
-                  <span className="text-indigo-300">
-                    {['running', 'available', 'active'].includes(lowerStatus) ? '54%' : '0%'}
-                  </span>
+              ) : (
+                <div className="font-mono text-[10px] text-zinc-500">
+                  {telemetry?.error
+                    ? `CloudWatch unavailable: ${telemetry.error}`
+                    : 'No CloudWatch utilization stream applicable for this resource type.'}
                 </div>
-                <div className="mt-1 flex h-4 items-end gap-0.5">
-                  {(['running', 'available', 'active'].includes(lowerStatus)
-                    ? [46, 51, 49, 55, 58, 52, 53, 54]
-                    : [4, 4, 4, 4, 4, 4, 4, 4]
-                  ).map((pct, i) => (
-                    <div
-                      key={i}
-                      className="flex-1 rounded-t bg-indigo-400/75"
-                      style={{ height: `${pct}%` }}
-                    />
-                  ))}
-                </div>
-              </div>
+              )}
             </div>
           </div>
 

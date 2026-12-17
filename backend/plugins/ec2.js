@@ -37,6 +37,7 @@ function mapEc2Instance(instance, region) {
       vpcId: instance.VpcId || null,
       platform: instance.PlatformDetails || instance.Platform || 'Linux/UNIX',
       architecture: instance.Architecture || null,
+      ebsVolumeCount: (instance.BlockDeviceMappings || []).length,
     },
   };
 }

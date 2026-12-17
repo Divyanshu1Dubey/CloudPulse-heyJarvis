@@ -10,16 +10,19 @@ import cors from 'cors';
 dns.setDefaultResultOrder('ipv4first');
 
 import { detectAwsCredentials, clearCredentialCache } from './core/awsCredentials.js';
-import { sseEmitter as defaultSseEmitter } from './core/sseEmitter.js';
-import { costService as defaultCostService } from './core/costService.js';
+import { CloudPulseDatabase, defaultDatabase } from './core/database.js';
+import { SseEmitter, sseEmitter as defaultSseEmitter } from './core/sseEmitter.js';
+import { CostService, costService as defaultCostService } from './core/costService.js';
 import { mockStore as defaultMockStore } from './core/demoData.js';
 import { pluginRegistry as defaultPluginRegistry } from './core/pluginRegistry.js';
 import { formatResourcesCsv } from './core/exportFormatter.js';
 import { buildFinOpsInsights, answerFinOpsQuestion } from './core/aiAdvisor.js';
 import { defaultLearningService } from './core/learningCenter.js';
-import { defaultProductClassifier } from './core/productClassifier.js';
+import { ProductClassifier, defaultProductClassifier } from './core/productClassifier.js';
 import { enrichResourceWithCost } from './core/pricingEstimator.js';
 import { applyLiveAwsProductTag } from './core/awsTagUpdater.js';
+import { TelemetryService } from './core/telemetryService.js';
+import { discoverActiveRegions } from './core/regionDiscovery.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +34,7 @@ if (fs.existsSync(localEnv)) dotenv.config({ path: localEnv, override: true });
 if (process.env.AWS_PROFILE === '') delete process.env.AWS_PROFILE;
 
 export const DEFAULT_REGIONS = [
+  'us-east-2',
   'us-east-1',
   'us-west-2',
   'eu-west-1',
@@ -94,7 +98,14 @@ export async function createApp({
   credentialDetector = detectAwsCredentials,
   learningService = defaultLearningService,
   productClassifier = defaultProductClassifier,
+  database = null,
+  telemetryService = null,
 } = {}) {
+  if (database) {
+    await database.init();
+  }
+  const activeTelemetry = telemetryService || new TelemetryService({ database });
+
   if (productClassifier && pluginRegistry) {
     pluginRegistry.productClassifier = productClassifier;
   }
@@ -104,18 +115,25 @@ export async function createApp({
   app.use(cors());
   app.use(express.json());
 
-  const configuredRegions = parseCommaList(process.env.AWS_REGIONS);
+  const configuredRegions = parseCommaList(process.env.AWS_REGIONS).filter((r) => r !== 'auto');
   const activeDefaultRegions =
     defaultRegions?.length > 0
       ? defaultRegions
       : configuredRegions.length > 0
         ? configuredRegions
-        : ['us-east-1', 'us-west-2', 'eu-west-1', 'ap-south-1'];
+        : [process.env.AWS_REGION || 'us-east-2', 'us-east-1'];
 
   const state = {
     demoMode: initialDemoMode,
     inventoryCache: new Map(),
+    discoveredRegions: new Set(activeDefaultRegions),
   };
+
+  async function resolveAccountId() {
+    if (state.demoMode) return 'demo';
+    const creds = await credentialDetector().catch(() => null);
+    return creds?.accountId || 'default';
+  }
 
   async function getCachedInventory({ regions, services = [], forceRefresh = false }) {
     const key = `${state.demoMode ? 'demo' : 'live'}:${regions.slice().sort().join(',')}:${services.slice().sort().join(',')}`;
@@ -123,6 +141,13 @@ export async function createApp({
     if (!forceRefresh && existing && existing.expiresAt > Date.now()) {
       return existing.value;
     }
+
+    const startedAt = Date.now();
+    const accountId = await resolveAccountId();
+    if (database && productClassifier && services.length === 0) {
+      await productClassifier.loadOverrides(accountId).catch(() => {});
+    }
+
     const value = await pluginRegistry.listAllResources({
       regions,
       services,
@@ -130,11 +155,37 @@ export async function createApp({
       mockStore,
     });
     state.inventoryCache.set(key, { value, expiresAt: Date.now() + 45_000 });
+
+    if (database && services.length === 0) {
+      const syncedAt = new Date().toISOString();
+      await database
+        .saveResources({
+          accountId,
+          mode: state.demoMode ? 'demo' : 'live',
+          regions,
+          resources: value.resources || [],
+          syncedAt,
+        })
+        .catch(() => {});
+      await database
+        .recordSyncRun({
+          accountId,
+          mode: state.demoMode ? 'demo' : 'live',
+          regions,
+          resourceCount: (value.resources || []).length,
+          errors: value.errors || [],
+          durationMs: Date.now() - startedAt,
+          syncedAt,
+        })
+        .catch(() => {});
+    }
+
     return value;
   }
 
   app.get('/api/health', async (_req, res) => {
     const credentials = await credentialDetector();
+    const dbStats = database ? await database.getDbStats().catch(() => null) : null;
     res.json({
       status: 'ok',
       app: 'CloudPulse',
@@ -142,11 +193,41 @@ export async function createApp({
       credentials,
       plugins: pluginRegistry.getPlugins(),
       defaultRegions: activeDefaultRegions,
-      availableRegions: Array.from(new Set([...activeDefaultRegions, ...DEFAULT_REGIONS])),
+      availableRegions: Array.from(
+        new Set([...activeDefaultRegions, ...state.discoveredRegions, ...DEFAULT_REGIONS])
+      ),
       sseClients: sseEmitter.getClientCount(),
       learningCenterLlm: learningService.getStatus(),
+      database: dbStats,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/db/status', async (_req, res) => {
+    if (!database) {
+      return res.json({ engine: 'In-Memory', counts: {}, latestSync: null });
+    }
+    const stats = await database.getDbStats();
+    res.json(stats);
+  });
+
+  app.get('/api/regions/discover', async (_req, res, next) => {
+    try {
+      const regions = await discoverActiveRegions({
+        demoMode: state.demoMode,
+        seedRegions: activeDefaultRegions,
+      });
+      for (const r of regions) state.discoveredRegions.add(r);
+      res.json({
+        activeRegions: regions,
+        availableRegions: Array.from(
+          new Set([...regions, ...activeDefaultRegions, ...DEFAULT_REGIONS])
+        ),
+        demoMode: state.demoMode,
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.get('/api/events', (req, res) => {
@@ -163,14 +244,17 @@ export async function createApp({
     });
   });
 
-  app.get('/api/events/recent', (_req, res) => {
-    res.json({ events: sseEmitter.getRecentEvents(30) });
+  app.get('/api/events/recent', async (_req, res) => {
+    const events = await sseEmitter.getRecentEvents(30);
+    res.json({ events });
   });
 
   app.get('/api/plugins', (_req, res) => {
     res.json({
       plugins: pluginRegistry.getPlugins(),
-      availableRegions: Array.from(new Set([...activeDefaultRegions, ...DEFAULT_REGIONS])),
+      availableRegions: Array.from(
+        new Set([...activeDefaultRegions, ...state.discoveredRegions, ...DEFAULT_REGIONS])
+      ),
       defaultRegions: activeDefaultRegions,
     });
   });
@@ -207,16 +291,83 @@ export async function createApp({
     }
   });
 
+  app.post('/api/sync', async (req, res, next) => {
+    try {
+      state.inventoryCache.clear();
+      const requestedRegions = parseCommaList(
+        Array.isArray(req.body?.regions) ? req.body.regions.join(',') : req.body?.regions || ''
+      );
+      const excludeCredits =
+        req.body?.excludeCredits !== undefined
+          ? Boolean(req.body.excludeCredits)
+          : process.env.COST_EXCLUDE_CREDITS !== 'false';
+
+      let effectiveRegions = requestedRegions.length > 0 ? requestedRegions : activeDefaultRegions;
+      if (req.body?.discoverRegions) {
+        effectiveRegions = await discoverActiveRegions({
+          demoMode: state.demoMode,
+          seedRegions: effectiveRegions,
+        });
+        for (const r of effectiveRegions) state.discoveredRegions.add(r);
+      }
+
+      const accountId = await resolveAccountId();
+      const [inventory, costs] = await Promise.all([
+        getCachedInventory({ regions: effectiveRegions, forceRefresh: true }),
+        costService
+          .getCosts({
+            demoMode: state.demoMode,
+            accountId,
+            forceRefresh: true,
+            excludeCredits,
+          })
+          .catch(() => null),
+      ]);
+
+      const rawResources = inventory.resources || [];
+      const productSummary = productClassifier.summarizeByProduct({
+        resources: rawResources,
+        costData: costs,
+        demoMode: state.demoMode,
+      });
+      const insights = buildFinOpsInsights({ resources: rawResources, costData: costs });
+      const db = database ? await database.getDbStats().catch(() => null) : null;
+      const syncedAt = new Date().toISOString();
+
+      sseEmitter.emit('inventory:synced', {
+        count: rawResources.length,
+        regions: effectiveRegions,
+        demoMode: state.demoMode,
+        accountId,
+        syncedAt,
+      });
+
+      res.json({
+        syncedAt,
+        regionsScanned: effectiveRegions,
+        resources: rawResources,
+        errors: inventory.errors || [],
+        productSummary,
+        costs,
+        insights,
+        db,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get('/api/resources', async (req, res, next) => {
     try {
       const regions = parseCommaList(req.query.regions);
       const services = parseCommaList(req.query.services);
       const effectiveRegions = regions.length > 0 ? regions : activeDefaultRegions;
+      const forceRefresh = req.query.forceRefresh === 'true' || req.query.notify === 'true';
 
       const { resources: rawResources, errors } = await getCachedInventory({
         regions: effectiveRegions,
         services,
-        forceRefresh: req.query.notify === 'true',
+        forceRefresh,
       });
 
       const filtered = filterResources(rawResources, {
@@ -238,7 +389,10 @@ export async function createApp({
       res.json({
         resources: filtered,
         totalDiscovered: rawResources.length,
-        productSummary: productClassifier.summarizeByProduct({ resources: rawResources }),
+        productSummary: productClassifier.summarizeByProduct({
+          resources: rawResources,
+          demoMode: state.demoMode,
+        }),
         meta: {
           count: filtered.length,
           demoMode: state.demoMode,
@@ -248,6 +402,40 @@ export async function createApp({
           syncedAt,
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/resources/:service/:id/metrics', async (req, res, next) => {
+    try {
+      const { service, id } = req.params;
+      const region = String(req.query.region || activeDefaultRegions[0] || 'us-east-2');
+      const forceRefresh = req.query.forceRefresh === 'true';
+      const accountId = await resolveAccountId();
+
+      const { resources: rawResources } = await getCachedInventory({
+        regions: [region],
+      });
+      const resource =
+        rawResources.find((r) => r.service === service && r.id === id && r.region === region) ||
+        rawResources.find((r) => r.service === service && r.id === id) || {
+          id,
+          name: id,
+          service,
+          region,
+          status: 'active',
+          metadata: {},
+        };
+
+      const metrics = await activeTelemetry.getResourceMetrics({
+        resource,
+        accountId,
+        demoMode: state.demoMode,
+        forceRefresh,
+      });
+
+      res.json(metrics);
     } catch (err) {
       next(err);
     }
@@ -288,8 +476,11 @@ export async function createApp({
     try {
       const { service, id } = req.params;
       const { product, region } = req.body || {};
+      const accountId = await resolveAccountId();
 
-      const canonical = productClassifier.normalizeProductName(product);
+      const canonical = productClassifier.normalizeProductName(product, {
+        allowDynamic: !state.demoMode,
+      });
       if (!canonical) {
         return res.status(400).json({
           error: 'Valid product is required (LeadX, Kollect, Voiz, or Extras).',
@@ -309,7 +500,14 @@ export async function createApp({
         });
         target = rawResources.find((r) => r.service === service && r.id === id) || null;
         if (!target) {
-          target = { id, name: id, service, serviceName: service.toUpperCase(), region: region || activeDefaultRegions[0], tags: {} };
+          target = {
+            id,
+            name: id,
+            service,
+            serviceName: service.toUpperCase(),
+            region: region || activeDefaultRegions[0],
+            tags: {},
+          };
         }
       }
 
@@ -323,10 +521,14 @@ export async function createApp({
         syncedToAws = true;
       }
 
-      await productClassifier.setOverride(target, canonical);
+      await productClassifier.setOverride(target, canonical, {
+        accountId,
+        allowDynamic: !state.demoMode,
+      });
       const updatedTags = { ...(target.tags || {}), Product: canonical };
       const reclassified = productClassifier.classifyResource(
-        enrichResourceWithCost({ ...target, tags: updatedTags })
+        enrichResourceWithCost({ ...target, tags: updatedTags }),
+        { dynamicMode: !state.demoMode }
       );
 
       state.inventoryCache.clear();
@@ -338,6 +540,7 @@ export async function createApp({
         product: canonical,
         status: reclassified.status,
         resource: reclassified,
+        accountId,
       });
 
       res.json({
@@ -357,25 +560,31 @@ export async function createApp({
     try {
       const regions = parseCommaList(req.query.regions);
       const effectiveRegions = regions.length > 0 ? regions : activeDefaultRegions;
+      const forceRefresh = req.query.forceRefresh === 'true';
       const excludeCredits =
         req.query.excludeCredits !== undefined
           ? req.query.excludeCredits === 'true'
           : process.env.COST_EXCLUDE_CREDITS !== 'false';
-      const credentials = state.demoMode ? { accountId: 'demo' } : await credentialDetector();
+      const accountId = await resolveAccountId();
 
       const [{ resources }, costData] = await Promise.all([
-        getCachedInventory({ regions: effectiveRegions }),
+        getCachedInventory({ regions: effectiveRegions, forceRefresh }),
         costService
           .getCosts({
             demoMode: state.demoMode,
-            accountId: credentials.accountId || 'default',
+            accountId,
+            forceRefresh,
             excludeCredits,
           })
           .catch(() => null),
       ]);
 
       res.json({
-        ...productClassifier.summarizeByProduct({ resources, costData }),
+        ...productClassifier.summarizeByProduct({
+          resources,
+          costData,
+          demoMode: state.demoMode,
+        }),
         rules: productClassifier.getRules(),
         demoMode: state.demoMode,
       });
@@ -391,10 +600,10 @@ export async function createApp({
         req.query.excludeCredits !== undefined
           ? req.query.excludeCredits === 'true'
           : process.env.COST_EXCLUDE_CREDITS !== 'false';
-      const credentials = state.demoMode ? { accountId: 'demo' } : await credentialDetector();
+      const accountId = await resolveAccountId();
       const costs = await costService.getCosts({
         demoMode: state.demoMode,
-        accountId: credentials.accountId || 'default',
+        accountId,
         forceRefresh,
         excludeCredits,
       });
@@ -411,18 +620,20 @@ export async function createApp({
     try {
       const regions = parseCommaList(req.query.regions);
       const effectiveRegions = regions.length > 0 ? regions : activeDefaultRegions;
+      const forceRefresh = req.query.forceRefresh === 'true';
       const excludeCredits =
         req.query.excludeCredits !== undefined
           ? req.query.excludeCredits === 'true'
           : process.env.COST_EXCLUDE_CREDITS !== 'false';
-      const credentials = state.demoMode ? { accountId: 'demo' } : await credentialDetector();
+      const accountId = await resolveAccountId();
 
       const [{ resources }, costData] = await Promise.all([
-        getCachedInventory({ regions: effectiveRegions }),
+        getCachedInventory({ regions: effectiveRegions, forceRefresh }),
         costService
           .getCosts({
             demoMode: state.demoMode,
-            accountId: credentials.accountId || 'default',
+            accountId,
+            forceRefresh,
             excludeCredits,
           })
           .catch(() => null),
@@ -449,14 +660,14 @@ export async function createApp({
         req.body?.excludeCredits !== undefined
           ? Boolean(req.body.excludeCredits)
           : process.env.COST_EXCLUDE_CREDITS !== 'false';
-      const credentials = state.demoMode ? { accountId: 'demo' } : await credentialDetector();
+      const accountId = await resolveAccountId();
 
       const [{ resources }, costData] = await Promise.all([
         getCachedInventory({ regions: effectiveRegions }),
         costService
           .getCosts({
             demoMode: state.demoMode,
-            accountId: credentials.accountId || 'default',
+            accountId,
             excludeCredits,
           })
           .catch(() => null),
@@ -539,6 +750,7 @@ export async function createApp({
       const regions = parseCommaList(req.query.regions);
       const services = parseCommaList(req.query.services);
       const effectiveRegions = regions.length > 0 ? regions : activeDefaultRegions;
+      const accountId = await resolveAccountId();
 
       const [{ resources: rawResources }, costs] = await Promise.all([
         pluginRegistry.listAllResources({
@@ -547,7 +759,7 @@ export async function createApp({
           demoMode: state.demoMode,
           mockStore,
         }),
-        costService.getCosts({ demoMode: state.demoMode }).catch(() => null),
+        costService.getCosts({ demoMode: state.demoMode, accountId }).catch(() => null),
       ]);
 
       const filtered = filterResources(rawResources, {
@@ -558,6 +770,7 @@ export async function createApp({
       const productSummary = productClassifier.summarizeByProduct({
         resources: rawResources,
         costData: costs,
+        demoMode: state.demoMode,
       });
 
       const dateSlug = new Date().toISOString().slice(0, 10);
@@ -580,7 +793,7 @@ export async function createApp({
         JSON.stringify(
           {
             exportedAt: new Date().toISOString(),
-            organization: 'Predixion AI',
+            accountId,
             demoMode: state.demoMode,
             regions: effectiveRegions,
             count: filtered.length,
@@ -621,13 +834,25 @@ const isMainModule =
   process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isMainModule) {
+  await defaultDatabase.init();
+  const dbCostService = new CostService({ database: defaultDatabase });
+  const dbSseEmitter = new SseEmitter({ database: defaultDatabase });
+  const dbProductClassifier = new ProductClassifier({ database: defaultDatabase });
+  const dbTelemetryService = new TelemetryService({ database: defaultDatabase });
+
   const port = Number(process.env.PORT || 4000);
-  const app = await createApp();
+  const app = await createApp({
+    database: defaultDatabase,
+    costService: dbCostService,
+    sseEmitter: dbSseEmitter,
+    productClassifier: dbProductClassifier,
+    telemetryService: dbTelemetryService,
+  });
   app.listen(port, () => {
+    const dbKind = defaultDatabase.dialect === 'postgres' ? 'PostgreSQL' : 'SQLite';
     console.log(
-      `[aws-manager-backend] Listening on http://localhost:${port} (DEMO_MODE=${process.env.DEMO_MODE !== 'false'})`
+      `[aws-manager-backend] Listening on http://localhost:${port} (DEMO_MODE=${process.env.DEMO_MODE !== 'false'}, DB=${dbKind})`
     );
-    // Warm credential chain cache in background so initial /api/health returns immediately
     detectAwsCredentials().catch(() => {});
   });
 }

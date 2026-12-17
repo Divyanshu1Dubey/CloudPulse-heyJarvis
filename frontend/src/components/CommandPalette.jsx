@@ -35,6 +35,8 @@ export default function CommandPalette({
   onJumpToAi,
   onOpenLearningCenter,
   onSelectProduct,
+  availableWorkloads = ['LeadX', 'Voiz', 'Kollect', 'Extras'],
+  groupingMode = 'predixion',
 }) {
   const [query, setQuery] = useState('');
   const inputRef = useRef(null);
@@ -199,16 +201,10 @@ export default function CommandPalette({
               {onSelectProduct && (
                 <div>
                   <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Focus by Predixion AI Product
+                    {groupingMode === 'workload' ? 'Focus by AWS Workload' : 'Focus by Predixion AI Product'}
                   </div>
                   <div className="flex flex-wrap gap-1.5 px-2.5">
-                    {[
-                      { id: 'all', label: 'All Products' },
-                      { id: 'LeadX', label: 'LEADX' },
-                      { id: 'Voiz', label: 'VOIZ' },
-                      { id: 'Kollect', label: 'KOLLECT' },
-                      { id: 'Extras', label: 'EXTRAS' },
-                    ].map((prod) => (
+                    {[{ id: 'all', label: groupingMode === 'workload' ? 'All Workloads' : 'All Products' }, ...availableWorkloads.map((id) => ({ id, label: id }))].map((prod) => (
                       <button
                         key={prod.id}
                         type="button"
@@ -230,7 +226,7 @@ export default function CommandPalette({
                   Filter Inventory by Service
                 </div>
                 <div className="flex flex-wrap gap-1.5 px-2.5">
-                  {['all', 'ec2', 's3', 'rds', 'lambda', 'ecs', 'nat', 'elb'].map((svc) => (
+                  {['all', 'ec2', 'ecs', 'rds', 's3', 'lambda', 'elb', 'nat', 'elasticache', 'sagemaker', 'secretsmanager', 'kms'].map((svc) => (
                     <button
                       key={svc}
                       type="button"

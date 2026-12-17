@@ -20,7 +20,30 @@ export function fetchHealth() {
   return requestJson('/api/health');
 }
 
-export function fetchResources({ regions = [], services = [], product = '', search = '', status = '', notify = false } = {}) {
+export function fetchDbStatus() {
+  return requestJson('/api/db/status');
+}
+
+export function discoverActiveRegions() {
+  return requestJson('/api/regions/discover');
+}
+
+export function syncAll({ regions = [], excludeCredits = true, discoverRegions = false } = {}) {
+  return requestJson('/api/sync', {
+    method: 'POST',
+    body: JSON.stringify({ regions, excludeCredits, discoverRegions }),
+  });
+}
+
+export function fetchResources({
+  regions = [],
+  services = [],
+  product = '',
+  search = '',
+  status = '',
+  notify = false,
+  forceRefresh = false,
+} = {}) {
   const params = new URLSearchParams();
   if (regions.length > 0) params.set('regions', regions.join(','));
   if (services.length > 0) params.set('services', services.join(','));
@@ -28,14 +51,26 @@ export function fetchResources({ regions = [], services = [], product = '', sear
   if (search) params.set('search', search);
   if (status && status !== 'all') params.set('status', status);
   if (notify) params.set('notify', 'true');
+  if (forceRefresh) params.set('forceRefresh', 'true');
   const qs = params.toString();
   return requestJson(`/api/resources${qs ? `?${qs}` : ''}`);
 }
 
-export function fetchProducts({ regions = [], excludeCredits = true } = {}) {
+export function fetchResourceMetrics({ service, id, region, forceRefresh = false }) {
+  const params = new URLSearchParams();
+  if (region) params.set('region', region);
+  if (forceRefresh) params.set('forceRefresh', 'true');
+  const qs = params.toString();
+  return requestJson(
+    `/api/resources/${encodeURIComponent(service)}/${encodeURIComponent(id)}/metrics${qs ? `?${qs}` : ''}`
+  );
+}
+
+export function fetchProducts({ regions = [], excludeCredits = true, forceRefresh = false } = {}) {
   const params = new URLSearchParams();
   if (regions.length > 0) params.set('regions', regions.join(','));
   params.set('excludeCredits', String(Boolean(excludeCredits)));
+  if (forceRefresh) params.set('forceRefresh', 'true');
   const qs = params.toString();
   return requestJson(`/api/products${qs ? `?${qs}` : ''}`);
 }
@@ -55,10 +90,11 @@ export function fetchCosts({ forceRefresh = false, excludeCredits = true } = {})
   return requestJson(`/api/costs${qs ? `?${qs}` : ''}`);
 }
 
-export function fetchInsights({ regions = [], excludeCredits = true } = {}) {
+export function fetchInsights({ regions = [], excludeCredits = true, forceRefresh = false } = {}) {
   const params = new URLSearchParams();
   if (regions.length > 0) params.set('regions', regions.join(','));
   params.set('excludeCredits', String(Boolean(excludeCredits)));
+  if (forceRefresh) params.set('forceRefresh', 'true');
   const qs = params.toString();
   return requestJson(`/api/insights${qs ? `?${qs}` : ''}`);
 }

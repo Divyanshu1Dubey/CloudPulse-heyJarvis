@@ -5,5 +5,6 @@ frontend/dist/
 .env
 prompts.md
 backend/data/*.json
+backend/data/*.db*
 *.log
 .DS_Store

@@ -22,6 +22,8 @@ import {
   triggerResourceAction,
   reassignResourceProduct,
   setAppMode,
+  syncAll,
+  discoverActiveRegions,
 } from './api/client.js';
 import { downloadExport } from './utils/exportUtils.js';
 import { useCloudPulseStream } from './hooks/useCloudPulseStream.js';
@@ -123,6 +125,8 @@ export default function App() {
 
   const [loadingResources, setLoadingResources] = useState(true);
   const [refreshingCosts, setRefreshingCosts] = useState(false);
+  const [discoveringRegions, setDiscoveringRegions] = useState(false);
+  const [dbStatus, setDbStatus] = useState(null);
   const [modeSwitching, setModeSwitching] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -261,6 +265,9 @@ export default function App() {
         if (!active) return;
         setDemoMode(Boolean(health.demoMode));
         setCredentials(health.credentials || null);
+        if (health.database) {
+          setDbStatus(health.database);
+        }
         if (health.learningCenterLlm) {
           setLearningStatus(health.learningCenterLlm);
         } else {
@@ -459,6 +466,60 @@ export default function App() {
     }
   }
 
+  async function handleFullSync({ regions = selectedRegions, discoverRegions = false } = {}) {
+    setLoadingResources(true);
+    setRefreshingCosts(true);
+    try {
+      const data = await syncAll({ regions, excludeCredits, discoverRegions });
+      if (data.resources) setResources(data.resources);
+      if (data.costs) setCosts(data.costs);
+      if (data.insights) setInsights(data.insights);
+      if (data.productSummary) setProductSummary(data.productSummary);
+      if (data.db) setDbStatus(data.db);
+      if (data.errors?.length > 0) {
+        setBanner(buildAwsErrorBanner(data.errors, credentials));
+      } else {
+        setBanner((prev) => (prev?.ssoExpired ? null : prev));
+      }
+      pushToast({
+        title: `Synced ${data.resources?.length ?? 0} resources`,
+        detail: `Live Cost Explorer & DB updated (${(data.regionsScanned || regions).join(', ')})`,
+      });
+    } catch (err) {
+      setBanner(
+        SSO_ERROR_RE.test(String(err.message))
+          ? buildAwsErrorBanner([{ service: 'AWS', message: err.message }], credentials)
+          : { type: 'error', message: `Sync failed: ${err.message}` }
+      );
+    } finally {
+      setLoadingResources(false);
+      setRefreshingCosts(false);
+    }
+  }
+
+  async function handleDiscoverRegions() {
+    setDiscoveringRegions(true);
+    try {
+      const resp = await discoverActiveRegions();
+      if (resp.availableRegions?.length) {
+        setAvailableRegions(resp.availableRegions);
+      }
+      const nextRegions = resp.activeRegions?.length ? resp.activeRegions : selectedRegions;
+      setSelectedRegions(nextRegions);
+      setRegionFilter('all');
+      await handleFullSync({ regions: nextRegions });
+    } catch (err) {
+      setBanner({ type: 'error', message: `Region discovery failed: ${err.message}` });
+    } finally {
+      setDiscoveringRegions(false);
+    }
+  }
+
+  const availableWorkloads = useMemo(() => {
+    const list = (productSummary?.products || []).map((p) => p.id);
+    return list.length > 0 ? list : ['LeadX', 'Voiz', 'Kollect', 'Extras'];
+  }, [productSummary?.products]);
+
   async function handleExport(format) {
     setExporting(true);
     try {
@@ -489,18 +550,14 @@ export default function App() {
         availableRegions={availableRegions}
         selectedRegions={selectedRegions}
         onChangeRegions={handleChangeRegions}
+        onDiscoverRegions={handleDiscoverRegions}
+        discoveringRegions={discoveringRegions}
+        dbStatus={dbStatus}
         accountFilter={accountFilter}
         onChangeAccountFilter={setAccountFilter}
         availableEnvs={availableEnvs}
         refreshing={loadingResources}
-        onRefresh={() =>
-          Promise.all([
-            loadResources({ regions: selectedRegions, notify: true }),
-            loadCosts({ forceRefresh: false }),
-            loadInsights({ regions: selectedRegions }),
-            loadProducts({ regions: selectedRegions }),
-          ])
-        }
+        onRefresh={() => handleFullSync()}
         exporting={exporting}
         onExport={handleExport}
         onOpenCommandPalette={() => setCommandOpen(true)}
@@ -580,14 +637,7 @@ export default function App() {
                     <button
                       type="button"
                       disabled={loadingResources}
-                      onClick={() =>
-                        Promise.all([
-                          loadResources({ regions: selectedRegions, notify: true }),
-                          loadCosts({ forceRefresh: false }),
-                          loadInsights({ regions: selectedRegions }),
-                          loadProducts({ regions: selectedRegions }),
-                        ])
-                      }
+                      onClick={() => handleFullSync()}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-zinc-500 disabled:opacity-50"
                     >
                       <RefreshCw className={`h-3 w-3 ${loadingResources ? 'animate-spin' : ''}`} />
@@ -630,10 +680,12 @@ export default function App() {
               }
               selectedRegions={selectedRegions}
               refreshingCosts={refreshingCosts}
-              onForceRefreshCosts={() => {
-                loadCosts({ forceRefresh: true });
-                loadInsights({ regions: selectedRegions });
-                loadProducts({ regions: selectedRegions });
+              onForceRefreshCosts={async () => {
+                await Promise.all([
+                  loadCosts({ forceRefresh: true }),
+                  loadInsights({ regions: selectedRegions, forceRefresh: true }),
+                  loadProducts({ regions: selectedRegions, forceRefresh: true }),
+                ]);
               }}
             />
 
@@ -661,6 +713,7 @@ export default function App() {
             <ResourceTable
               resources={scopedResources}
               loading={loadingResources}
+              availableWorkloads={availableWorkloads}
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               productFilter={productFilter}
@@ -701,26 +754,22 @@ export default function App() {
           setProductFilter(prod);
         }}
         onToggleMode={handleToggleMode}
-        onRefresh={() =>
-          Promise.all([
-            loadResources({ regions: selectedRegions, notify: true }),
-            loadCosts({ forceRefresh: false }),
-            loadInsights({ regions: selectedRegions }),
-            loadProducts({ regions: selectedRegions }),
-          ])
-        }
+        onRefresh={() => handleFullSync()}
         onExport={handleExport}
         onJumpToAi={() => {
           setActiveView('command-center');
           setTimeout(() => document.getElementById('ai-copilot')?.scrollIntoView({ behavior: 'smooth' }), 60);
         }}
         onOpenLearningCenter={() => setActiveView('learning-center')}
+        availableWorkloads={availableWorkloads}
+        groupingMode={productSummary?.groupingMode || 'predixion'}
       />
 
       <ResourceDrawer
         resource={inspectedResource}
         demoMode={demoMode}
         events={events}
+        availableWorkloads={availableWorkloads}
         onClose={() => setInspectedResource(null)}
         onOpenActionModal={(resource, action) => setModalState({ resource, action })}
         onReassignProduct={handleReassignProduct}

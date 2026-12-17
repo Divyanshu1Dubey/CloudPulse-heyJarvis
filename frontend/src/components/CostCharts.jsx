@@ -16,20 +16,27 @@ import {
   Cell,
 } from 'recharts';
 import { BarChart3, TrendingUp, ChevronDown, ChevronUp, Sparkles, Server, Activity, Layers } from 'lucide-react';
-import { PRODUCT_ORDER, PRODUCT_THEME } from './ProductPortfolioCards.jsx';
+import { PRODUCT_ORDER, PRODUCT_THEME, getWorkloadTheme } from './ProductPortfolioCards.jsx';
 
 const SERVICE_COLORS = ['#FF9900', '#06B6D4', '#10B981', '#8B5CF6', '#EC4899', '#3B82F6'];
 
 function mapAwsServiceToPluginId(awsServiceName = '') {
   const lower = awsServiceName.toLowerCase();
   if (lower.includes('container service') || lower === 'ecs') return 'ecs';
+  if (lower.includes('container registry') || lower === 'ecr') return 'ecr';
   if (lower.includes('load balancing') || lower === 'elb') return 'elb';
+  if (lower.includes('virtual private cloud') || lower === 'vpc') return 'nat';
   if (lower.includes('elasticache')) return 'elasticache';
   if (lower.includes('dynamodb')) return 'dynamodb';
+  if (lower.includes('sagemaker')) return 'sagemaker';
+  if (lower.includes('secrets manager')) return 'secretsmanager';
+  if (lower.includes('key management') || lower === 'kms') return 'kms';
+  if (lower.includes('waf')) return 'wafv2';
+  if (lower.includes('cloudtrail')) return 'cloudtrail';
   if (lower.includes('bedrock')) return 'bedrock';
   if (lower.includes('codepipeline')) return 'codepipeline';
   if (lower.includes('ec2')) return 'ec2';
-  if (lower.includes('s3')) return 's3';
+  if (lower.includes('s3') || lower.includes('simple storage')) return 's3';
   if (lower.includes('rds') || lower.includes('relational database')) return 'rds';
   if (lower.includes('lambda')) return 'lambda';
   return null;
@@ -40,11 +47,12 @@ function formatSignedUsd(value) {
   return num < 0 ? `-$${Math.abs(num).toFixed(2)}` : `$${num.toFixed(2)}`;
 }
 
-function DailySpendTooltip({ active, payload, label, chartMode }) {
+function DailySpendTooltip({ active, payload, label, chartMode, workloadOrder = PRODUCT_ORDER, workloadThemeMap = {} }) {
   if (!active || !payload?.length) return null;
   const row = payload[0]?.payload;
-  const entries = Object.entries(row?.services || {}).sort((a, b) => b[1] - a[1]);
-  const productEntries = PRODUCT_ORDER.filter((p) => row?.[p] !== undefined).map((p) => [p, Number(row[p] || 0)]);
+  const productEntries = workloadOrder
+    .filter((p) => row?.[p] !== undefined)
+    .map((p) => [p, Number(row[p] || 0)]);
 
   if (chartMode === 'forecast') {
     return (
@@ -107,9 +115,9 @@ function DailySpendTooltip({ active, payload, label, chartMode }) {
               <span className="flex items-center gap-1.5">
                 <span
                   className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: PRODUCT_THEME[prodName]?.hex || '#FF9900' }}
+                  style={{ backgroundColor: workloadThemeMap[prodName]?.hex || PRODUCT_THEME[prodName]?.hex || '#FF9900' }}
                 />
-                <span>{PRODUCT_THEME[prodName]?.label || prodName}</span>
+                <span>{workloadThemeMap[prodName]?.label || PRODUCT_THEME[prodName]?.label || prodName}</span>
               </span>
               <span className="font-mono tabular-nums text-zinc-100">{formatSignedUsd(amt)}</span>
             </div>
@@ -209,18 +217,12 @@ export default function CostCharts({
   }, [resources]);
 
   const fleetAnalyticsData = useMemo(() => {
-    const map = {
-      ec2: { service: 'EC2', active: 0, stopped: 0, monthlyEst: 0 },
-      ecs: { service: 'ECS', active: 0, stopped: 0, monthlyEst: 0 },
-      rds: { service: 'RDS', active: 0, stopped: 0, monthlyEst: 0 },
-      s3: { service: 'S3', active: 0, stopped: 0, monthlyEst: 0 },
-      elb: { service: 'ELB', active: 0, stopped: 0, monthlyEst: 0 },
-      lambda: { service: 'Lambda', active: 0, stopped: 0, monthlyEst: 0 },
-      elasticache: { service: 'ElastiCache', active: 0, stopped: 0, monthlyEst: 0 },
-      ebs: { service: 'EBS', active: 0, stopped: 0, monthlyEst: 0 },
-    };
+    const map = {};
     for (const r of resources) {
-      if (!map[r.service]) continue;
+      const label = r.serviceName || String(r.service || 'AWS').toUpperCase();
+      if (!map[r.service]) {
+        map[r.service] = { service: label, active: 0, stopped: 0, monthlyEst: 0 };
+      }
       const st = String(r.status || '').toLowerCase();
       if (['running', 'available', 'active'].includes(st)) {
         map[r.service].active += 1;
@@ -231,9 +233,7 @@ export default function CostCharts({
         (map[r.service].monthlyEst + Number(r.estimatedMonthlyUsd || 0)).toFixed(2)
       );
     }
-    return Object.values(map).filter(
-      (m) => ['EC2', 'ECS', 'RDS', 'S3', 'Lambda'].includes(m.service) || m.active + m.stopped > 0
-    );
+    return Object.values(map).sort((a, b) => b.active + b.stopped - (a.active + a.stopped));
   }, [resources]);
 
   const serviceDayLookup = useMemo(() => {
@@ -244,10 +244,25 @@ export default function CostCharts({
     return m;
   }, [costs?.dailySpend]);
 
+  const workloadKeys = useMemo(() => {
+    if (productSummary?.products?.length > 0) {
+      return productSummary.products.map((p) => p.id);
+    }
+    return PRODUCT_ORDER;
+  }, [productSummary?.products]);
+
+  const workloadThemeMap = useMemo(() => {
+    const map = {};
+    for (const p of productSummary?.products || []) {
+      map[p.id] = getWorkloadTheme(p);
+    }
+    return map;
+  }, [productSummary?.products]);
+
   const { barKeys, barColors, chartData } = useMemo(() => {
     if (stackDimension === 'product') {
-      const keys = selectedProduct !== 'all' ? [selectedProduct] : PRODUCT_ORDER;
-      const colors = keys.map((k) => PRODUCT_THEME[k]?.hex || '#FF9900');
+      const keys = selectedProduct !== 'all' ? [selectedProduct] : workloadKeys;
+      const colors = keys.map((k) => workloadThemeMap[k]?.hex || PRODUCT_THEME[k]?.hex || '#FF9900');
       let runningCumulative = 0;
       const rows = dailySpend.map((day) => {
         runningCumulative = Number((runningCumulative + Number(day.total || 0)).toFixed(2));
@@ -287,7 +302,7 @@ export default function CostCharts({
     });
 
     return { barKeys: keys, barColors: colors, chartData: rows };
-  }, [dailySpend, stackDimension, selectedProduct, costs?.serviceBreakdown, serviceDayLookup]);
+  }, [dailySpend, stackDimension, selectedProduct, costs?.serviceBreakdown, serviceDayLookup, workloadKeys, workloadThemeMap]);
 
   const forecastSeries = insights?.forecastSeries || [];
   const anomalies = insights?.anomalies || [];
@@ -308,9 +323,11 @@ export default function CostCharts({
                 {chartMode === 'forecast'
                   ? 'Actual MTD vs. Future Predicted Trajectory'
                   : chartMode === 'cumulative'
-                    ? `Cumulative Spend Trajectory (${selectedProduct === 'all' ? 'All Products' : (PRODUCT_THEME[selectedProduct]?.label || selectedProduct)})`
+                    ? `Cumulative Spend Trajectory (${selectedProduct === 'all' ? 'All Workloads' : (workloadThemeMap[selectedProduct]?.label || PRODUCT_THEME[selectedProduct]?.label || selectedProduct)})`
                     : stackDimension === 'product'
-                      ? `Daily Spend by Product (${selectedProduct === 'all' ? 'LEADX · VOIZ · KOLLECT · EXTRAS' : (PRODUCT_THEME[selectedProduct]?.label || selectedProduct)})`
+                      ? productSummary?.groupingMode === 'workload'
+                        ? `Daily Spend by Workload (${selectedProduct === 'all' ? 'All Active Workloads' : selectedProduct})`
+                        : `Daily Spend by Product (${selectedProduct === 'all' ? 'LEADX · VOIZ · KOLLECT · EXTRAS' : (PRODUCT_THEME[selectedProduct]?.label || selectedProduct)})`
                       : 'Daily Spend & Service Trend'}
               </h2>
               <p className="text-xs text-zinc-400">
@@ -559,7 +576,7 @@ export default function CostCharts({
                       tickFormatter={(v) => `$${v}`}
                     />
                     <Tooltip
-                      content={<DailySpendTooltip chartMode="daily" />}
+                      content={<DailySpendTooltip chartMode="daily" workloadOrder={workloadKeys} workloadThemeMap={workloadThemeMap} />}
                       cursor={{ fill: 'rgba(255, 153, 0, 0.08)' }}
                     />
                     {dailyAverage > 0 && (
@@ -662,7 +679,7 @@ export default function CostCharts({
                   </ResponsiveContainer>
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
                     <span className="font-mono text-xs font-bold text-white tabular-nums">
-                      ${positiveTotal.toFixed(0)}
+                      ${positiveTotal >= 100 ? positiveTotal.toFixed(0) : positiveTotal.toFixed(2)}
                     </span>
                   </div>
                 </>
