@@ -397,6 +397,7 @@ test('ProductClassifier maps LeadX/Kollect/Voiz/Extras and supports Reassign Pro
   const mockStore = new DemoMockStore();
   const app = await createApp({
     initialDemoMode: true,
+    defaultRegions: ['us-east-1', 'us-west-2', 'eu-west-1', 'ap-south-1'],
     pluginRegistry: new PluginRegistry({ productClassifier: classifier }),
     costService: new CostService({ ttlSeconds: 3600, cacheFilePath: tmpCostFile }),
     sseEmitter: sse,

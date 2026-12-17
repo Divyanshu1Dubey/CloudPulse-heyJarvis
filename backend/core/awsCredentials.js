@@ -28,11 +28,27 @@ function inferCredentialSource() {
   return 'AWS SDK Default Chain (~/.aws/credentials or Instance Role)';
 }
 
+function withTimeout(promise, timeoutMs, message) {
+  let timerId;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timerId = setTimeout(() => reject(new Error(message)), timeoutMs);
+      timerId.unref?.();
+    }),
+  ]).finally(() => {
+    if (timerId) clearTimeout(timerId);
+  });
+}
+
 /**
  * Probes the standard AWS SDK v3 default credential provider chain and validates
  * identity via STS GetCallerIdentity. Never uses or returns raw secret keys.
  */
-export async function detectAwsCredentials({ forceCheck = false, region = 'us-east-1' } = {}) {
+export async function detectAwsCredentials({
+  forceCheck = false,
+  region = process.env.AWS_REGION || 'us-east-1',
+} = {}) {
   const now = Date.now();
   if (!forceCheck && cachedIdentity && now - cachedAt < CREDENTIAL_PROBE_TTL_MS) {
     return cachedIdentity;
@@ -40,19 +56,18 @@ export async function detectAwsCredentials({ forceCheck = false, region = 'us-ea
 
   try {
     const provider = defaultProvider({ timeout: 500, maxRetries: 0 });
-    const creds = await Promise.race([
+    const creds = await withTimeout(
       provider(),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Credential provider timed out.')), 4000)
-      ),
-    ]);
+      12_000,
+      'Credential provider timed out.'
+    );
     if (!creds?.accessKeyId) {
       throw new Error('No AWS credentials resolved from default provider chain.');
     }
 
     const sts = new STSClient({ region, maxAttempts: 1 });
     const identity = await sts.send(new GetCallerIdentityCommand({}), {
-      abortSignal: AbortSignal.timeout(4000),
+      abortSignal: AbortSignal.timeout(8_000),
     });
 
     cachedIdentity = {

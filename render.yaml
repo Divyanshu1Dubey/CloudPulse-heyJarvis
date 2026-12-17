@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: cloudpulse
+    runtime: node
+    plan: free
+    buildCommand: npm --prefix backend install --omit=dev && npm --prefix frontend install --include=dev && npm --prefix frontend run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.11.0
+      - key: NODE_ENV
+        value: production
+      # Keep DEMO_MODE=true for public/unauthenticated Render previews.
+      # For Live AWS on Render, set DEMO_MODE=false and add AWS_ACCESS_KEY_ID +
+      # AWS_SECRET_ACCESS_KEY in the Render Dashboard (never set AWS_PROFILE on Render;
+      # local IAM Identity Center SSO does not work inside hosted Render containers).
+      - key: DEMO_MODE
+        value: "true"
+      - key: AWS_REGION
+        value: us-east-2
+      - key: AWS_REGIONS
+        value: us-east-2,ap-south-1,us-east-1,us-west-2,eu-west-1
+      # Render does not have EC2 IMDS; disabling avoids wasted 500ms metadata probes
+      # while still allowing AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env vars to work.
+      - key: AWS_EC2_METADATA_DISABLED
+        value: "true"
+      - key: COST_CACHE_TTL_SECONDS
+        value: "3600"
+      - key: COST_EXCLUDE_CREDITS
+        value: "true"
+      - key: LLM_ENABLED
+        value: "false"
+      - key: LLM_PROVIDER
+        value: builtin
+      # Leave empty so the bundled React SPA calls /api/* on the same Render origin.
+      - key: VITE_API_BASE_URL
+        value: ""
+      # Optional Render Dashboard environment variables:
+      # - AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (least-privilege IAM user; see iam-policy.json)
+      # - OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY (unlocks AWS Learning Center chatbot)
+      # - MONTHLY_BUDGET_USD (optional monthly budget target for the EOM forecast bar)
