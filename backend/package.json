@@ -7,7 +7,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js",
+    "dev": "node --watch-path=./core --watch-path=./plugins --watch-path=./config --watch-path=./server.js server.js",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
