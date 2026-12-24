@@ -19,11 +19,51 @@ import { ProductClassifier } from '../core/productClassifier.js';
 import { CloudPulseDatabase } from '../core/database.js';
 import { TelemetryService } from '../core/telemetryService.js';
 
+const TEST_LOGIN_PASSWORD = 'cloudpulse-test-password';
+let sessionCookie = '';
+const rawFetch = globalThis.fetch.bind(globalThis);
+
+function cookieFrom(response) {
+  const cookies =
+    typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+  const header = cookies[0] || response.headers.get('set-cookie') || '';
+  return header.split(';')[0];
+}
+
+globalThis.fetch = async (url, options = {}) => {
+  const headers = new Headers(options.headers || {});
+  const href = String(url);
+  if (
+    sessionCookie &&
+    !headers.has('cookie') &&
+    href.includes('/api/') &&
+    !href.includes('/api/login')
+  ) {
+    headers.set('cookie', sessionCookie);
+  }
+  return rawFetch(url, { ...options, headers });
+};
+
+async function loginSession(baseUrl) {
+  if (!process.env.CLOUDPULSE_PASSWORD) {
+    process.env.CLOUDPULSE_PASSWORD = TEST_LOGIN_PASSWORD;
+  }
+  const loginRes = await rawFetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: process.env.CLOUDPULSE_PASSWORD }),
+  });
+  assert.equal(loginRes.status, 200);
+  sessionCookie = cookieFrom(loginRes);
+}
+
 function startTestServer(app) {
   return new Promise((resolve) => {
-    const server = app.listen(0, '127.0.0.1', () => {
+    const server = app.listen(0, '127.0.0.1', async () => {
       const addr = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      await loginSession(baseUrl);
+      resolve({ server, baseUrl });
     });
   });
 }
@@ -186,7 +226,7 @@ test('API endpoints support resource discovery, EC2 SSE transitions, mode guard,
 
     // 4. Connect SSE listener and trigger EC2 stop -> stopping -> stopped
     const receivedEvents = [];
-    const sseReq = http.get(`${baseUrl}/api/events`, (sseRes) => {
+    const sseReq = http.get(`${baseUrl}/api/events`, { headers: { cookie: sessionCookie } }, (sseRes) => {
       sseRes.on('data', (chunk) => {
         const text = chunk.toString('utf8');
         for (const frame of text.split('\n\n')) {

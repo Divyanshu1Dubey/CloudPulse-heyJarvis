@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch-path=./core --watch-path=./plugins --watch-path=./config --watch-path=./server.js server.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-budgets": "^3.1193.0",

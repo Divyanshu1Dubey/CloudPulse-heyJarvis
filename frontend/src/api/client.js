@@ -2,6 +2,7 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 async function requestJson(path, options = {}) {
   const response = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
@@ -14,6 +15,21 @@ async function requestJson(path, options = {}) {
     throw err;
   }
   return data;
+}
+
+export function fetchSession() {
+  return requestJson('/api/session');
+}
+
+export function login(password) {
+  return requestJson('/api/login', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+}
+
+export function logout() {
+  return requestJson('/api/logout', { method: 'POST' });
 }
 
 export function fetchHealth() {
@@ -167,7 +183,7 @@ export function buildExportUrl({ format = 'csv', regions = [], services = [], pr
 }
 
 export function subscribeToEvents({ onOpen, onError, onConnected, onResourceUpdated, onInventorySynced, onModeChanged, onHeartbeat }) {
-  const source = new EventSource(`${API_BASE}/api/events`);
+  const source = new EventSource(`${API_BASE}/api/events`, { withCredentials: true });
 
   source.onopen = () => onOpen?.();
   source.onerror = (err) => onError?.(err);

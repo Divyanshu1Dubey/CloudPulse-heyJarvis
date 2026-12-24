@@ -17,6 +17,9 @@ services:
       # local IAM Identity Center SSO does not work inside hosted Render containers).
       - key: DEMO_MODE
         value: "true"
+      # Shared dashboard password. Set the value in the Render Dashboard; do not commit it.
+      - key: CLOUDPULSE_PASSWORD
+        sync: false
       - key: AWS_REGION
         value: us-east-2
       - key: AWS_REGIONS
