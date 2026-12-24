@@ -18,6 +18,7 @@ import {
   fetchRecentEvents,
   reassignResourceProduct,
   setAppMode,
+  logout,
   syncAll,
   triggerResourceAction,
 } from './api/client.js';
@@ -643,6 +644,13 @@ export default function App() {
             activeView={activeView}
             onChangeView={setActiveView}
             events={events}
+            onLogout={async () => {
+              try {
+                await logout();
+              } finally {
+                window.location.reload();
+              }
+            }}
           />
 
           {/* Connection / SSO Alert Banner */}

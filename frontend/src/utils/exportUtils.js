@@ -6,7 +6,7 @@ import { buildExportUrl } from '../api/client.js';
  */
 export async function downloadExport({ format, regions, services, product, search, status }) {
   const url = buildExportUrl({ format, regions, services, product, search, status });
-  const response = await fetch(url);
+  const response = await fetch(url, { credentials: 'include' });
   if (!response.ok) {
     throw new Error(`Export failed (${response.status})`);
   }

@@ -14,6 +14,7 @@ import {
   Moon,
   Bell,
   Radar,
+  LogOut,
 } from 'lucide-react';
 import { NAV_ITEMS } from './Sidebar.jsx';
 
@@ -42,6 +43,7 @@ export default function HeaderBar({
   activeView = 'command-center',
   onChangeView,
   events = [],
+  onLogout,
 }) {
   const [regionOpen, setRegionOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -291,6 +293,17 @@ export default function HeaderBar({
               </div>
             )}
           </div>
+
+          {onLogout ? (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-bold text-navy-700 transition hover:bg-lightPrimary dark:border-white/10 dark:bg-navy-800 dark:text-white dark:hover:bg-navy-700"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
+          ) : null}
 
           {/* Light / Dark Mode Toggle */}
           <button

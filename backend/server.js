@@ -23,6 +23,16 @@ import { enrichResourceWithCost } from './core/pricingEstimator.js';
 import { applyLiveAwsProductTag } from './core/awsTagUpdater.js';
 import { TelemetryService } from './core/telemetryService.js';
 import { discoverActiveRegions } from './core/regionDiscovery.js';
+import {
+  clearSessionCookieHeader,
+  createSessionToken,
+  getConfiguredPassword,
+  isAuthenticated,
+  isSecureRequest,
+  passwordsMatch,
+  requireSession,
+  sessionCookieHeader,
+} from './core/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -112,8 +122,44 @@ export async function createApp({
   await pluginRegistry.loadPlugins();
 
   const app = express();
-  app.use(cors());
+  app.set('trust proxy', 1);
+  app.use(cors({ origin: true, credentials: true }));
   app.use(express.json());
+
+  app.post('/api/login', (req, res) => {
+    const password = getConfiguredPassword();
+    if (!password) {
+      return res.status(503).json({
+        error: 'Login is not configured',
+        authenticated: false,
+      });
+    }
+    const provided = req.body?.password;
+    if (typeof provided !== 'string' || !passwordsMatch(provided, password)) {
+      return res.status(401).json({
+        error: 'Invalid password',
+        authenticated: false,
+      });
+    }
+    const token = createSessionToken(password);
+    res.setHeader('Set-Cookie', sessionCookieHeader(token, { secure: isSecureRequest(req) }));
+    return res.json({ authenticated: true });
+  });
+
+  app.post('/api/logout', (req, res) => {
+    res.setHeader('Set-Cookie', clearSessionCookieHeader({ secure: isSecureRequest(req) }));
+    return res.json({ authenticated: false });
+  });
+
+  app.get('/api/session', (req, res) => {
+    const configured = Boolean(getConfiguredPassword());
+    return res.json({
+      authenticated: configured && isAuthenticated(req),
+      loginConfigured: configured,
+    });
+  });
+
+  app.use(requireSession);
 
   const configuredRegions = parseCommaList(process.env.AWS_REGIONS).filter((r) => r !== 'auto');
   const activeDefaultRegions =
